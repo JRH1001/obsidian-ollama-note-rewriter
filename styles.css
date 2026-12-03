@@ -1,0 +1,70 @@
+/* Note Rewriter (Ollama) */
+
+.nr-progress progress { width: 100%; height: 10px; }
+.nr-progress .nr-status { margin: 8px 0; color: var(--text-muted); }
+.nr-progress .nr-log {
+	max-height: 220px;
+	overflow-y: auto;
+	font-size: var(--font-ui-smaller);
+	font-family: var(--font-monospace);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: 6px 8px;
+}
+.nr-progress .nr-warn { color: var(--text-warning, var(--color-orange)); }
+
+.nr-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+.modal.nr-review { width: 94vw; max-width: 1500px; height: 90vh; }
+.modal.nr-review .modal-content { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+.nr-review .nr-summary { color: var(--text-muted); font-size: var(--font-ui-small); margin-bottom: 6px; }
+.nr-review .nr-toolbar {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+	font-size: var(--font-ui-small); margin-bottom: 8px;
+}
+.nr-review .nr-legend { color: var(--text-faint); }
+.nr-review .nr-list { flex: 1 1 auto; overflow-y: auto; padding-right: 4px; }
+.nr-review .nr-empty { padding: 24px; text-align: center; color: var(--text-muted); }
+
+.nr-card {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	margin-bottom: 10px;
+	background: var(--background-primary);
+}
+.nr-card-head {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+	padding: 6px 10px;
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m) var(--radius-m) 0 0;
+}
+.nr-card-title { font-weight: var(--font-semibold); }
+.nr-badge {
+	font-size: var(--font-ui-smaller); padding: 1px 8px; border-radius: 999px;
+	background: var(--background-modifier-border); color: var(--text-muted);
+}
+.nr-badge-ok { background: rgba(var(--color-green-rgb), 0.2); color: var(--text-normal); }
+.nr-badge-diff { background: rgba(var(--color-yellow-rgb), 0.3); color: var(--text-normal); }
+.nr-badge-warn { background: rgba(var(--color-red-rgb), 0.25); color: var(--text-normal); }
+.nr-card-actions { margin-left: auto; display: flex; gap: 6px; }
+.nr-card-actions button { font-size: var(--font-ui-smaller); padding: 2px 8px; height: auto; }
+
+.nr-problems {
+	margin: 6px 10px 0 28px; padding: 0;
+	font-size: var(--font-ui-smaller); color: var(--text-muted);
+}
+
+.nr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--background-modifier-border); }
+.nr-pane {
+	margin: 0; padding: 8px 10px; overflow-x: auto;
+	background: var(--background-primary);
+	font-family: var(--font-monospace); font-size: var(--font-smaller);
+	white-space: pre-wrap; word-break: break-word; tab-size: 4;
+	border-radius: 0;
+}
+.nr-del { background: rgba(var(--color-red-rgb), 0.28); text-decoration: line-through; }
+.nr-add { background: rgba(var(--color-green-rgb), 0.3); }
+
+.nr-installed { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.nr-installed button { font-size: var(--font-ui-smaller); }

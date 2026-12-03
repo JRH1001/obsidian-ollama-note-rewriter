@@ -1,0 +1,20 @@
+{
+  "name": "obsidian-ollama-note-rewriter",
+  "version": "0.1.0",
+  "description": "Obsidian-Plugin: formatiert Notizen abschnittsweise mit einem lokalen Ollama-Modell, validiert das Ergebnis und zeigt vor dem Speichern ein Review.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit --skipLibCheck",
+    "test": "vitest run",
+    "build": "npm run typecheck && node esbuild.config.mjs production"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
