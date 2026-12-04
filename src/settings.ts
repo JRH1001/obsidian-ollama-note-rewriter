@@ -5,6 +5,9 @@ export interface RewriterSettings {
 	threshold: number;
 	maxAttempts: number;
 	saveMode: 'replace' | 'new';
+	/** Fachbegriffe vorschlagen (Fettdruck + Glossar-Link). */
+	glossaryEnabled: boolean;
+	glossaryPath: string;
 }
 
 export const DEFAULT_SETTINGS: RewriterSettings = {
@@ -13,6 +16,8 @@ export const DEFAULT_SETTINGS: RewriterSettings = {
 	threshold: 0.97,
 	maxAttempts: 3,
 	saveMode: 'replace',
+	glossaryEnabled: true,
+	glossaryPath: 'Glossar.md',
 };
 
 export const MODEL_PRESETS = [

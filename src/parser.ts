@@ -99,10 +99,11 @@ export function parseNote(text: string): ParsedNote {
 	header.push(...lines.slice(i, headerEnd));
 	i = headerEnd;
 
+	const bodyStart = i;
 	const { body, footer } = splitFooter(lines.slice(i));
 	const mask = protectedMask(body);
 
-	const root: Section = { id: 's0', depth: 0, title: '', body: [], children: [] };
+	const root: Section = { id: 's0', depth: 0, title: '', body: [], raw: [], line: bodyStart, endLine: bodyStart - 1, children: [] };
 	const stack: { sec: Section; level: number }[] = [{ sec: root, level: 0 }];
 	let counter = 0;
 
@@ -118,13 +119,19 @@ export function parseNote(text: string): ParsedNote {
 				depth: parent.depth + 1,
 				title: m[2],
 				body: [],
+				raw: [line],
+				line: bodyStart + k,
+				endLine: bodyStart + k,
 				children: [],
 			};
 			parent.children.push(sec);
 			stack.push({ sec, level });
 			continue;
 		}
-		stack[stack.length - 1].sec.body.push(line);
+		const cur = stack[stack.length - 1].sec;
+		cur.body.push(line);
+		cur.raw.push(line);
+		cur.endLine = bodyStart + k;
 	}
 
 	const trimAll = (s: Section) => {
@@ -145,4 +152,27 @@ export function flatten(root: Section): Section[] {
 	};
 	walk(root);
 	return out;
+}
+
+/** Tiefster Abschnitt, der die Zeile enthält (Einleitung nur mit ihren eigenen Zeilen). */
+export function sectionAtLine(root: Section, line: number): Section | null {
+	const containing: Section[] = [];
+	const walk = (s: Section): number => {
+		let end = s.endLine;
+		for (const c of s.children) end = Math.max(end, walk(c));
+		const inside = s.depth > 0 ? line >= s.line && line <= end : line >= s.line && line <= s.endLine;
+		if (inside) containing.push(s);
+		return end;
+	};
+	walk(root);
+	return containing.reduce<Section | null>((best, s) => (!best || s.depth > best.depth ? s : best), null);
+}
+
+/** IDs des Abschnitts und all seiner Unterabschnitte (die Einleitung zählt nur sich selbst). */
+export function subtreeIds(sec: Section): Set<string> {
+	const ids = new Set<string>([sec.id]);
+	if (sec.depth === 0) return ids;
+	const walk = (s: Section) => s.children.forEach((c) => (ids.add(c.id), walk(c)));
+	walk(sec);
+	return ids;
 }

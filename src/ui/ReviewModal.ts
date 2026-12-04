@@ -1,16 +1,28 @@
 import { Modal, Notice, type App } from 'obsidian';
 import { compareText, type Tok } from '../compare';
 import { pickResult, renderSection } from '../assemble';
+import { baseText, computeHunks, newText } from '../hunks';
 import { trimBlank } from '../parser';
+import type { GlossaryEntry } from '../glossary';
 import type { Section, SectionResult } from '../types';
 
-export type ReviewDecision = { action: 'accept'; text: string } | { action: 'discard' } | { action: 'regenerate' };
+export interface BuildResult {
+	text: string;
+	/** Angewendete Begriffe (für das Glossar). */
+	entries: GlossaryEntry[];
+	added: string[];
+	updated: string[];
+}
+
+export type ReviewDecision = { action: 'accept'; result: BuildResult } | { action: 'discard' } | { action: 'regenerate' };
 
 export interface ReviewDeps {
 	noteName: string;
 	sections: Section[];
 	results: Map<string, SectionResult>;
-	buildText: () => string;
+	/** Baut Notiztext + Glossar-Änderungen aus dem aktuellen Review-Stand. */
+	build: () => BuildResult;
+	glossaryPath?: string;
 	regenerateSection: (sec: Section) => Promise<SectionResult>;
 }
 
@@ -31,6 +43,7 @@ export class ReviewModal extends Modal {
 	private onlyDeviations = false;
 	private listEl!: HTMLElement;
 	private summaryEl!: HTMLElement;
+	private glossaryEl!: HTMLElement;
 
 	constructor(
 		app: App,
@@ -51,11 +64,12 @@ export class ReviewModal extends Modal {
 		const { contentEl } = this;
 		contentEl.createEl('h3', { text: `Review: ${this.deps.noteName}` });
 		this.summaryEl = contentEl.createDiv({ cls: 'nr-summary' });
+		this.glossaryEl = contentEl.createDiv({ cls: 'nr-summary nr-glossary-sum' });
 
 		const bar = contentEl.createDiv({ cls: 'nr-toolbar' });
 		const label = bar.createEl('label');
 		const cb = label.createEl('input', { type: 'checkbox' });
-		label.appendText(' Nur Abschnitte mit inhaltlichen Abweichungen / Fallback zeigen');
+		label.appendText(' Nur Abschnitte mit inhaltlichen Abweichungen, Fallback oder Begriffsvorschlägen zeigen');
 		cb.addEventListener('change', () => {
 			this.onlyDeviations = cb.checked;
 			this.renderList();
@@ -74,7 +88,7 @@ export class ReviewModal extends Modal {
 		footer.createEl('button', { text: 'Verwerfen' }).addEventListener('click', () => this.finish({ action: 'discard' }));
 		footer
 			.createEl('button', { text: 'Übernehmen', cls: 'mod-cta' })
-			.addEventListener('click', () => this.finish({ action: 'accept', text: this.deps.buildText() }));
+			.addEventListener('click', () => this.finish({ action: 'accept', result: this.deps.build() }));
 
 		this.renderList();
 	}
@@ -101,7 +115,7 @@ export class ReviewModal extends Modal {
 	}
 
 	private isDeviating(sec: Section, r: SectionResult): boolean {
-		return r.status === 'fallback' || (!r.useBaseline && this.texts(sec, r).cmp.score < 1);
+		return r.status === 'fallback' || r.terms.length > 0 || (!r.useBaseline && this.texts(sec, r).cmp.score < 1);
 	}
 
 	private renderSummary(): void {
@@ -113,8 +127,15 @@ export class ReviewModal extends Modal {
 		}).length;
 		this.summaryEl.setText(
 			`${all.length} Abschnitte · ${count('ok')} vom Modell formatiert · ${count('skipped')} nur strukturiert · ` +
-				`${count('fallback')} Fallback (Originaltext) · ${changed} mit inhaltlichen Abweichungen · Tag #rewritten wird ergänzt`,
+				`${count('fallback')} Fallback (Originaltext) · ${changed} auffällig · Tag #rewritten wird ergänzt`,
 		);
+		if (this.deps.glossaryPath) {
+			const b = this.deps.build();
+			this.glossaryEl.setText(
+				`Glossar (${this.deps.glossaryPath}): ${b.added.length} neue Einträge${b.added.length ? ` (${b.added.join(', ')})` : ''}, ` +
+					`${b.updated.length} ergänzte Quellen${b.updated.length ? ` (${b.updated.join(', ')})` : ''}`,
+			);
+		}
 	}
 
 	private renderList(): void {
@@ -180,5 +201,83 @@ export class ReviewModal extends Modal {
 		const grid = card.createDiv({ cls: 'nr-grid' });
 		highlight(grid.createEl('pre', { cls: 'nr-pane' }), original, cmp.aTokens, cmp.aMatch, 'nr-del');
 		highlight(grid.createEl('pre', { cls: 'nr-pane' }), next, cmp.bTokens, cmp.bMatch, 'nr-add');
+
+		if (r.status === 'ok' && !r.useBaseline) this.renderHunks(card, sec, r);
+		if (r.terms.length > 0) this.renderTerms(card, r);
+	}
+
+	/** Zeilenweises Review: jede inhaltliche Änderung einzeln annehmen oder auf den Originalwortlaut zurücksetzen. */
+	private renderHunks(card: HTMLElement, sec: Section, r: SectionResult): void {
+		const hunks = computeHunks(r.baselineLines, r.lines)
+			.map((h, idx) => ({ h, idx }))
+			.filter((x) => x.h.kind === 'content');
+		if (hunks.length === 0) return;
+		const rejected = new Set(r.rejectedHunks);
+
+		const box = card.createDiv({ cls: 'nr-hunks' });
+		const head = box.createDiv({ cls: 'nr-terms-head' });
+		head.setText(`Inhaltliche Änderungen (${hunks.length}) – Häkchen entfernen = Originalwortlaut behalten`);
+		const all = head.createEl('button', { text: 'Alle zurücksetzen' });
+		all.addEventListener('click', () => {
+			r.rejectedHunks = hunks.map((x) => x.idx);
+			this.renderSummary();
+			this.renderCard(card, sec);
+		});
+
+		for (const { h, idx } of hunks) {
+			const row = box.createDiv({ cls: 'nr-hunk' });
+			const cb = row.createEl('input', { type: 'checkbox' });
+			cb.checked = !rejected.has(idx);
+			cb.addEventListener('change', () => {
+				const set = new Set(r.rejectedHunks);
+				if (cb.checked) set.delete(idx);
+				else set.add(idx);
+				r.rejectedHunks = [...set].sort((a, b) => a - b);
+				this.renderSummary();
+				this.renderCard(card, sec);
+			});
+			const left = baseText(r.baselineLines, h);
+			const right = newText(r.lines, h);
+			const cmp = compareText(left, right);
+			const grid = row.createDiv({ cls: 'nr-grid nr-hunk-grid' });
+			const lp = grid.createEl('pre', { cls: 'nr-pane' });
+			const rp = grid.createEl('pre', { cls: 'nr-pane' });
+			if (left) highlight(lp, left, cmp.aTokens, cmp.aMatch, 'nr-del');
+			else lp.createSpan({ cls: 'nr-none', text: '(nichts im Original)' });
+			if (right) highlight(rp, right, cmp.bTokens, cmp.bMatch, 'nr-add');
+			else rp.createSpan({ cls: 'nr-none', text: '(entfernt)' });
+		}
+	}
+
+	private renderTerms(card: HTMLElement, r: SectionResult): void {
+		const box = card.createDiv({ cls: 'nr-terms' });
+		box.createDiv({
+			cls: 'nr-terms-head',
+			text: `Fachbegriffe → fett + Glossar-Link (${r.terms.length}) – Häkchen entfernen oder Definition anpassen`,
+		});
+		for (const t of r.terms) {
+			const row = box.createDiv({ cls: 'nr-term' });
+			const cb = row.createEl('input', { type: 'checkbox' });
+			cb.checked = t.accepted;
+			cb.addEventListener('change', () => {
+				t.accepted = cb.checked;
+				this.renderSummary();
+			});
+			row.createSpan({ cls: 'nr-term-name', text: t.term });
+			row.createSpan({ cls: 'nr-badge', text: t.kind === 'def' ? 'Definition' : 'Schlüsselbegriff' });
+			if (t.inGlossary) {
+				row.createSpan({ cls: 'nr-badge', text: 'bereits im Glossar' });
+			} else if (t.definition) {
+				const pct = Math.round(t.grounded * 100);
+				row.createSpan({ cls: `nr-badge ${t.grounded < 0.6 ? 'nr-badge-warn' : 'nr-badge-ok'}`, text: `${pct} % im Text belegt` });
+			}
+			const input = row.createEl('input', { type: 'text', cls: 'nr-term-def', placeholder: 'Kurzdefinition (optional)' });
+			input.value = t.definition;
+			input.disabled = t.inGlossary;
+			input.addEventListener('input', () => {
+				t.definition = input.value;
+				this.renderSummary();
+			});
+		}
 	}
 }

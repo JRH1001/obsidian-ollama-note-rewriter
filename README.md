@@ -6,6 +6,9 @@ Obsidian-Plugin, das unordentliche Mitschriften mit einem **lokalen Ollama-Model
 - Formatiert jeden Abschnitt als saubere Stichpunktliste und korrigiert Rechtschreibung/Grammatik
 - **Prüft jedes Ergebnis automatisch gegen das Original** und generiert bei Abweichung neu
 - Zeigt vor dem Speichern ein Review (Original ↔ neu, inhaltliche Abweichungen markiert)
+- Formatiert wahlweise nur **ausgewählte Abschnitte** oder den Abschnitt unter dem Cursor – alles andere bleibt Zeichen für Zeichen unverändert
+- Review **pro inhaltlicher Änderung**: einzelne Korrekturen annehmen oder auf den Originalwortlaut zurücksetzen
+- Schlägt **Fachbegriffe** vor, die (nach deiner Freigabe) fett + mit einem **globalen Glossar** verlinkt werden
 - Speichert mit dem Tag `#rewritten`
 
 Getestet mit `gemma4:26b` (Gemma 4 26B-A4B) und `qwen3.5:35b-a3b`; jedes andere Ollama-Chatmodell funktioniert ebenfalls.
@@ -30,6 +33,8 @@ Entspricht deinen Beispielnotizen (`Vollständige Induktion`, `Integrale`):
 ```
 
 Regel: h1 steht ohne Einrückung, jede tiefere Überschrift ist ein Stichpunkt mit `(Tiefe − 2)` Tabs, ihr Inhalt steht `(Tiefe − 1)` Tabs tief. Übersprungene Ebenen (h1 → h3) werden nach der tatsächlichen Baumtiefe normalisiert.
+
+**Bilder:** Ein Bild (`![[…]]`) und der Text dazu stehen auf derselben Einrückungsebene – Text unter einem Bild wird nie darunter eingerückt. Das erzwingt der Code (nicht das Modell).
 
 Eine bereits so formatierte Notiz bleibt beim erneuten Durchlauf unverändert (per Test abgesichert).
 
@@ -64,14 +69,48 @@ Ollama läuft standardmäßig unter `http://localhost:11434`. Das Plugin nutzt O
 
 ## Benutzung
 
-Notiz öffnen → Befehlspalette **„Aktive Notiz mit Ollama neu formatieren“** (oder Ribbon-Icon ✨, oder Rechtsklick auf die Datei).
+Notiz öffnen → Befehlspalette:
+
+| Befehl | Wirkung |
+|---|---|
+| **Aktive Notiz mit Ollama neu formatieren** (auch Ribbon ✨ und Rechtsklick auf die Datei) | ganze Notiz |
+| **Ausgewählte Abschnitte … neu formatieren …** | Baumansicht mit Häkchen (ein Haken wählt Unterabschnitte mit) |
+| **Abschnitt unter dem Cursor … neu formatieren** | der Abschnitt, in dem der Cursor steht, samt Unterabschnitten |
+| **Glossar prüfen: unverlinkte Begriffe in Notizen finden** | scannt den Vault, siehe unten |
+
+Nicht gewählte Abschnitte werden nicht verändert (nicht einmal die Einrückung); `#rewritten` wird trotzdem gesetzt.
 
 1. Fortschrittsfenster (Abbrechen jederzeit; greift nach dem laufenden Abschnitt)
 2. Review-Fenster: pro Abschnitt Original links, Ergebnis rechts
    - Rot/durchgestrichen = im Original, aber nicht im Ergebnis · Grün = neu im Ergebnis. Reine Formatänderungen sind absichtlich nicht markiert.
+   - **Inhaltliche Änderungen** je Abschnitt als einzelne Zeilen-Paare (Original ↔ neu): Häkchen entfernen = dort gilt der Originalwortlaut, die Formatierung bleibt einheitlich. Reine Format-Änderungen (Aufteilen, Einrücken) sind nicht einzeln wählbar, dafür gibt es „Original-Text behalten“ pro Abschnitt.
    - **↻ Neu generieren** pro Abschnitt, **Original-Text behalten** pro Abschnitt
    - Filter „Nur Abschnitte mit inhaltlichen Abweichungen / Fallback“
 3. **Übernehmen** speichert, **Verwerfen** ändert nichts, **Alles neu generieren** startet neu.
+
+## Fachbegriffe & Glossar
+
+Zweiter Durchgang pro Abschnitt (abschaltbar in den Einstellungen). **Das Modell schlägt nur vor – den Text ändert ausschließlich der Code:**
+
+1. Das Modell liefert Zeilen `BEGRIFF | def/key | DEFINITION`. `def` = im Text ausdrücklich eingeführt (z. B. „Def.“, „heißt“, „nennt man“), `key` = zentraler Fachbegriff.
+2. Der Code verwirft alles, was nicht **wörtlich** im Abschnitt steht, Sonderzeichen enthält oder bereits verlinkt/vergeben ist. Jeder Begriff kommt pro Notiz nur einmal vor (erster Abschnitt gewinnt).
+3. Die Kurzdefinition muss **aus deinem Text belegt** sein: Das Review zeigt „x % im Text belegt“. Unbelegte Definitionen sind standardmäßig abgewählt; `key`-Begriffe ohne Definition ebenfalls.
+4. Im Review pro Begriff: Häkchen, Definition editierbar. Oben steht, welche Glossar-Einträge neu entstehen bzw. nur eine Quelle bekommen.
+5. Beim Übernehmen wird das **erste Vorkommen** zu `**[[Glossar#Begriff|Begriff]]**` – nie in Formeln, Code, Links, Tags oder Einbettungen; bereits fetter Text wird nur verlinkt.
+6. Die Glossar-Notiz (Standard `Glossar.md`) wird bei Bedarf angelegt: pro Begriff eine `## Überschrift`, Kurzdefinition und `- Quelle: [[Notiz]] · Abschnitt`. **Bestehende Einträge und Definitionen bleiben unverändert**, es wird höchstens eine Quelle ergänzt.
+
+Ein zweiter Lauf über dieselbe Notiz ist stabil: bereits verlinkte Begriffe werden nicht erneut vorgeschlagen.
+
+**Beugungen & Aliase:** Der Begriff wird auch in gebeugter Form gefunden („Binomialkoeffizienten“ → Eintrag „Binomialkoeffizient“); der Link behält die Schreibweise aus dem Text. Das gilt nur für Begriffe ab 4 Zeichen. Weitere Schreibweisen trägst du im Glossar-Eintrag ein:
+
+```markdown
+## Fakultät
+Anzahl der Anordnungen von n Elementen.
+- Aliase: n-Fakultät, Faktorielle
+- Quelle: [[Vollständige Induktion]] · Fakultät:
+```
+
+**Glossar prüfen** (Befehl): findet in allen Notizen Glossar-Begriffe (inkl. Beugungen und Aliase), die noch nicht verlinkt sind. Du wählst im Dialog aus; gesetzt wird pro Notiz und Begriff nur das erste Vorkommen als einfacher Link `[[Glossar#Begriff|Schreibweise]]` (ohne Fettdruck). Nie angefasst werden Frontmatter, Überschriften, Code, Formeln, Links, Tags und Einbettungen. Im Glossar-Eintrag wird `- Quelle: [[Notiz]]` ergänzt – das ist zugleich die Liste „kommt vor in“ (Obsidians Backlinks-Ansicht der Glossar-Notiz zeigt zusätzlich alle verlinkenden Notizen).
 
 ## Wie die Inhaltstreue gesichert wird
 
@@ -94,6 +133,8 @@ Lange Abschnitte (> ca. 6000 Zeichen) werden an Top-Level-Stichpunkten in Teile 
 | Einstellung | Standard |
 |---|---|
 | Ollama-URL | `http://localhost:11434` |
+| Fachbegriffe & Glossar | an |
+| Glossar-Notiz | `Glossar.md` |
 | Modell | `gemma4:26b` |
 | Inhaltstreue (Mindest-Ähnlichkeit) | 97 % |
 | Max. Versuche pro Abschnitt | 3 |

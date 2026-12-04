@@ -85,7 +85,12 @@ describe('Plugin-Bundle', () => {
 		});
 		await p.onload();
 		expect(reg).toMatchObject({ ribbon: 1, events: 1, tabs: 1 });
-		expect(reg.commands[0].id).toBe('rewrite-active-note');
+		expect(reg.commands.map((c) => c.id)).toEqual([
+			'rewrite-active-note',
+			'rewrite-selected-sections',
+			'rewrite-section-at-cursor',
+			'check-glossary',
+		]);
 		expect(p.prefs).toMatchObject({ model: 'qwen3.5:35b-a3b', ollamaUrl: 'http://localhost:11434', threshold: 0.97 });
 	});
 });

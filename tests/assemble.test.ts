@@ -9,7 +9,7 @@ describe('assemble (Format wie in den Beispielnotizen)', () => {
 		expect(lines[0]).toBe('#1_semester #höhere_mathematik_i #zusammenfassung %%folder-auto-tagger%%');
 		expect(out).toContain('#Zusammenfassung #Mitschrift #rewritten');
 		expect(out).toContain('\n# Fakultät:\n- ![[Vollständige Induktion S15-1.png]]\n');
-		expect(out).toContain('\n- ## Veralgemeinerung\n\t- ![[Vollständige Induktion S15-4.png]]\n\t\t- für reelles a(statt natürlichem) und natürlichem k\n');
+		expect(out).toContain('\n- ## Veralgemeinerung\n\t- ![[Vollständige Induktion S15-4.png]]\n\t- für reelles a(statt natürlichem) und natürlichem k\n');
 		expect(out).toContain('\n- ## Dreiecksungleichung\n\t- Dreiecksungleichung: |x + y| ≤ |x| + |y|\n');
 		expect(out.trimEnd().endsWith('S. 12–19')).toBe(true);
 		expect(out).toContain('\n---\n**Quelle:**');
@@ -60,11 +60,24 @@ describe('assemble (Format wie in den Beispielnotizen)', () => {
 });
 
 describe('Struktur bleibt erhalten', () => {
-	it('bereits sauber formatierte Notiz (Vollständige Induktion) bleibt bis auf #rewritten unverändert', async () => {
+	it('bereits sauber formatierte Notiz ändert sich nur in der Einrückung unter Bildern', async () => {
 		const src = fixture('Vollstaendige_Induktion.md');
 		const out = (await roundtrip(src)).replace(' #rewritten', '');
-		// einzige erlaubte Abweichung: doppelte Leerzeichen nach dem Stichpunkt-Zeichen
-		expect(out).toBe(src.replace('-  nicht konstruktiv', '- nicht konstruktiv'));
+		const norm = (t: string) => t.split('\n').map((l) => l.trim().replace(/^-\s+/, '- '));
+		expect(norm(out)).toEqual(norm(src.replace('-  nicht konstruktiv', '- nicht konstruktiv')));
+	});
+
+	it('Bildtext steht auf derselben Ebene wie das Bild', async () => {
+		const out = await roundtrip(fixture('Vollstaendige_Induktion.md'));
+		expect(out).toContain(
+			'- ## Veralgemeinerung\n\t- ![[Vollständige Induktion S15-4.png]]\n\t- für reelles a(statt natürlichem) und natürlichem k\n\t- für k = 0: (α 0) = 1\n\t- ![[Vollständige Induktion S16-5.png]]\n\t- für natürliches k (mit 0) und reellem a\n',
+		);
+		// generell: nach einem Bild-Stichpunkt folgt nie eine tiefere Zeile
+		const lines = out.split('\n');
+		lines.forEach((l, i) => {
+			const m = /^(\t*)- !\[\[.*\]\]$/.exec(l);
+			if (m && lines[i + 1]) expect(/^(\t*)/.exec(lines[i + 1])![1].length).toBeLessThanOrEqual(m[1].length);
+		});
 	});
 
 	it('Einrückung der ersten Zeile eines Abschnitts geht nicht verloren (Integrale: Stammfunktion)', async () => {

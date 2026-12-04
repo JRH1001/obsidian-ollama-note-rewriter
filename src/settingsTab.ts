@@ -107,5 +107,29 @@ export class NoteRewriterSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
+
+		new Setting(containerEl)
+			.setName('Fachbegriffe & Glossar')
+			.setDesc(
+				'Zweiter Durchgang: Das Modell schlägt Fachbegriffe vor. Im Review wählst du aus; übernommene Begriffe werden ' +
+					'beim ersten Vorkommen fett und mit dem Glossar verlinkt, samt Kurzdefinition aus deinem Text.',
+			)
+			.addToggle((t) =>
+				t.setValue(s.glossaryEnabled).onChange(async (v) => {
+					s.glossaryEnabled = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName('Glossar-Notiz')
+			.setDesc('Pfad der globalen Glossar-Notiz im Vault. Wird angelegt, falls sie fehlt; bestehende Einträge bleiben unangetastet.')
+			.addText((t) =>
+				t.setPlaceholder('Glossar.md').setValue(s.glossaryPath).onChange(async (v) => {
+					const path = v.trim();
+					s.glossaryPath = path === '' ? 'Glossar.md' : /\.md$/i.test(path) ? path : `${path}.md`;
+					await this.plugin.saveSettings();
+				}),
+			);
 	}
 }

@@ -1,3 +1,5 @@
+import { PH_RE, type PlaceholderMap } from './protect';
+
 /** Bereinigt Modellausgabe und erzwingt das Zielformat: Stichpunkte, ein Tab pro Ebene. */
 
 const LINE = /^([ \t]*)(?:([-*+])(?:[ \t]+|$)|(\d+[.)])(?:[ \t]+|$))?(.*?)[ \t]*$/;
@@ -42,4 +44,29 @@ export function normalizeOutline(raw: string): string[] {
 		out.push('\t'.repeat(level) + marker + content);
 	}
 	return out;
+}
+
+/**
+ * Bild/Einbettung und der zugehörige Text stehen auf derselben Ebene: Unterpunkte eines reinen
+ * Einbettungs-Stichpunkts (`- ![[bild.png]]`) rücken eine Ebene nach links; tiefere Ebenen folgen.
+ */
+export function hoistUnderEmbeds(lines: string[], map: PlaceholderMap): string[] {
+	const isEmbed = (content: string): boolean => {
+		const ids = content.match(PH_RE);
+		if (!ids || content.replace(PH_RE, '').trim() !== '') return false;
+		return ids.every((id) => {
+			const e = map.get(id);
+			return !!e && !e.block && e.raw.startsWith('![');
+		});
+	};
+	const stack: { level: number; embed: boolean }[] = [];
+	return lines.map((line) => {
+		const m = /^(\t*)((?:- |\d+[.)] ))(.*)$/.exec(line);
+		if (!m) return line;
+		const level = m[1].length;
+		while (stack.length > 0 && stack[stack.length - 1].level >= level) stack.pop();
+		const up = stack.filter((x) => x.embed).length;
+		stack.push({ level, embed: isEmbed(m[3]) });
+		return '\t'.repeat(level - up) + m[2] + m[3];
+	});
 }

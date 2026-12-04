@@ -68,3 +68,26 @@
 
 .nr-installed { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
 .nr-installed button { font-size: var(--font-ui-smaller); }
+
+/* Glossar / Fachbegriffe */
+.nr-review .nr-glossary-sum { margin-top: -2px; }
+.nr-terms { border-top: 1px solid var(--background-modifier-border); padding: 6px 10px 8px; }
+.nr-terms-head { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-bottom: 4px; }
+.nr-term { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 0; }
+.nr-term-name { font-weight: var(--font-semibold); }
+.nr-term-def { flex: 1 1 260px; min-width: 200px; font-size: var(--font-ui-smaller); }
+
+/* Zeilenweises Review */
+.nr-hunks { border-top: 1px solid var(--background-modifier-border); padding: 6px 10px 8px; }
+.nr-hunks .nr-terms-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.nr-hunks .nr-terms-head button { font-size: var(--font-ui-smaller); padding: 0 8px; height: auto; }
+.nr-hunk { display: flex; gap: 8px; align-items: flex-start; padding: 3px 0; }
+.nr-hunk > input { margin-top: 10px; }
+.nr-hunk-grid { flex: 1 1 auto; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); }
+.nr-none { color: var(--text-faint); font-style: italic; }
+
+/* Abschnitts-Auswahl & Glossar-Prüfung */
+.nr-picker .nr-picker-list { max-height: 55vh; overflow-y: auto; margin: 8px 0; }
+.nr-picker .nr-picker-row { padding-top: 2px; padding-bottom: 2px; }
+.nr-picker .nr-toolbar button { font-size: var(--font-ui-smaller); }
+.nr-context { flex: 1 1 100%; font-size: var(--font-ui-smaller); color: var(--text-muted); font-family: var(--font-monospace); }

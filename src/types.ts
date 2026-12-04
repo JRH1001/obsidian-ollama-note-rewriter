@@ -5,6 +5,12 @@ export interface Section {
 	title: string;
 	/** Rohzeilen des Abschnitts ohne Unterabschnitte. */
 	body: string[];
+	/** Originalzeilen inkl. Überschriftszeile und Leerzeilen (für unveränderte Ausgabe nicht gewählter Abschnitte). */
+	raw: string[];
+	/** Absolute Zeilennummer (0-basiert) der Überschrift bzw. der ersten Zeile. */
+	line: number;
+	/** Letzte eigene Zeile (ohne Unterabschnitte). */
+	endLine: number;
 	children: Section[];
 }
 
@@ -16,6 +22,17 @@ export interface ParsedNote {
 	root: Section;
 	/** Abschließender Block ab der letzten `---`-Zeile (z. B. Quellenangabe), unverändert. */
 	footer: string[];
+}
+
+export interface TermSuggestion {
+	term: string;
+	/** def = im Text ausdrücklich eingeführt/definiert, key = zentraler Fachbegriff. */
+	kind: 'def' | 'key';
+	definition: string;
+	/** Anteil der Definitionswörter, die im Abschnittstext belegt sind (0–1). */
+	grounded: number;
+	accepted: boolean;
+	inGlossary: boolean;
 }
 
 export type SectionStatus = 'ok' | 'fallback' | 'skipped';
@@ -36,6 +53,10 @@ export interface SectionResult {
 	attempts: number;
 	problems: string[];
 	useBaseline: boolean;
+	/** Indizes abgelehnter Hunks (siehe hunks.ts): dort gilt der Originalwortlaut. */
+	rejectedHunks: number[];
+	/** Vorschläge für Fettdruck + Glossar-Link (nur bei status 'ok'). */
+	terms: TermSuggestion[];
 }
 
 export interface ChatMessage {

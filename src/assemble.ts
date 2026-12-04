@@ -1,5 +1,8 @@
 import type { ParsedNote, Section, SectionResult } from './types';
 import { flatten } from './parser';
+import { applyTerms, type GlossaryEntry } from './glossary';
+import { computeHunks, mergeHunks } from './hunks';
+import { trimBlank } from './parser';
 
 export const REWRITTEN_TAG = 'rewritten';
 
@@ -22,10 +25,14 @@ export function renderSection(depth: number, title: string, bodyLines: string[])
 	return out;
 }
 
+/** Effektives Ergebnis: KI-Version, ggf. mit einzeln abgelehnten Änderungen (Hunks) oder komplett Original-Text. */
 export function pickResult(r: SectionResult): { title: string; lines: string[] } {
-	return r.useBaseline
-		? { title: r.originalTitle, lines: r.baselineLines }
-		: { title: r.title, lines: r.lines };
+	if (r.useBaseline) return { title: r.originalTitle, lines: r.baselineLines };
+	if (r.rejectedHunks.length > 0) {
+		const hunks = computeHunks(r.baselineLines, r.lines);
+		return { title: r.title, lines: mergeHunks(r.baselineLines, r.lines, hunks, new Set(r.rejectedHunks)) };
+	}
+	return { title: r.title, lines: r.lines };
 }
 
 const TAG_LINE_RE = (tag: string) => new RegExp(`(^|\\s)#${tag}(\\s|$)`);
@@ -47,36 +54,63 @@ function withInlineTag(header: string[], tag: string): string[] {
 	return [...out, `#${tag}`];
 }
 
-export function assemble(
+export interface BuildOptions {
+	addInlineTag?: boolean;
+	/** Basename der Glossar-Notiz; ohne Angabe werden keine Begriffe angewendet. */
+	glossaryName?: string;
+	/** Aliase bestehender Glossar-Einträge. */
+	aliases?: Map<string, string[]>;
+}
+
+export function buildOutput(
 	parsed: ParsedNote,
 	results: Map<string, SectionResult>,
-	options: { addInlineTag: boolean } = { addInlineTag: true },
-): string {
+	options: BuildOptions = {},
+): { text: string; applied: GlossaryEntry[] } {
 	const out: string[] = [];
+	const applied: GlossaryEntry[] = [];
 	const header =
-		options.addInlineTag && !parsed.hasFrontmatter ? withInlineTag(parsed.header, REWRITTEN_TAG) : parsed.header;
+		(options.addInlineTag ?? true) && !parsed.hasFrontmatter ? withInlineTag(parsed.header, REWRITTEN_TAG) : parsed.header;
 	out.push(...header);
 
 	const emit = (sec: Section) => {
 		const r = results.get(sec.id);
 		if (r) {
-			const { title, lines } = pickResult(r);
-			const rendered = renderSection(sec.depth, title, lines);
+			const picked = pickResult(r);
+			let lines = picked.lines;
+			if (options.glossaryName && r.terms.length > 0) {
+				const a = applyTerms(lines, r.terms, options.glossaryName, options.aliases);
+				lines = a.lines;
+				a.applied.forEach((t) => applied.push({ term: t.term, definition: t.definition, section: picked.title }));
+			}
+			const rendered = renderSection(sec.depth, picked.title, lines);
 			if (rendered.length > 0) {
 				const prev = out[out.length - 1];
 				if (out.length > 0 && prev !== '' && sec.depth <= 1) out.push('');
 				out.push(...rendered);
 			}
-		} else if (sec.depth > 0) {
-			// Abschnitt ohne Ergebnis (sollte nicht vorkommen): Titel erhalten
-			out.push(...renderSection(sec.depth, sec.title, []));
+		} else {
+			// Nicht ausgewählter Abschnitt: Originalzeilen unverändert übernehmen
+			const raw = trimBlank(sec.raw);
+			if (raw.length > 0) {
+				if (out.length > 0 && out[out.length - 1] !== '' && sec.depth <= 1) out.push('');
+				out.push(...raw);
+			}
 		}
 		sec.children.forEach(emit);
 	};
 	emit(parsed.root);
 
 	if (parsed.footer.length > 0) out.push('', ...parsed.footer);
-	return out.join('\n').replace(/\s+$/, '') + '\n';
+	return { text: out.join('\n').replace(/\s+$/, '') + '\n', applied };
+}
+
+export function assemble(
+	parsed: ParsedNote,
+	results: Map<string, SectionResult>,
+	options: BuildOptions = {},
+): string {
+	return buildOutput(parsed, results, options).text;
 }
 
 export { flatten };

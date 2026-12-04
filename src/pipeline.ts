@@ -1,7 +1,8 @@
 import { compareText } from './compare';
-import { normalizeOutline, splitTitle } from './outline';
+import { hoistUnderEmbeds, normalizeOutline, splitTitle } from './outline';
 import { PH_RE, protect, restore, type PlaceholderMap } from './protect';
-import { buildMessages } from './prompts';
+import { buildMessages, buildTermMessages } from './prompts';
+import { parseTermLines, validateTerms } from './glossary';
 import { validate } from './validate';
 import {
 	CancelledError,
@@ -9,6 +10,7 @@ import {
 	type LlmClient,
 	type Section,
 	type SectionResult,
+	type TermSuggestion,
 } from './types';
 
 export interface RewriteOptions {
@@ -17,11 +19,17 @@ export interface RewriteOptions {
 	maxAttempts: number;
 	/** Ab dieser Länge werden Abschnitte an Top-Level-Stichpunkten in Teile zerlegt. */
 	maxChunkChars: number;
+	/** Aktiviert den Glossar-Durchgang (Fachbegriffe vorschlagen). */
+	glossary?: { name: string; existing: Set<string>; aliases?: Map<string, string[]> };
+	/** Kleingeschriebene Begriffe, die in der Notiz schon vergeben sind. */
+	knownTerms?: Set<string>;
 	isCancelled?: () => boolean;
 	onAttempt?: (info: { attempt: number; max: number; chunk: number; chunks: number }) => void;
 }
 
 type SectionLike = Pick<Section, 'id' | 'depth' | 'title' | 'body'>;
+
+const formatOutline = (text: string, map: PlaceholderMap) => hoistUnderEmbeds(normalizeOutline(text), map);
 
 const hasProse = (lines: string[]) => lines.some((l) => /\p{L}/u.test(l.replace(PH_RE, '')));
 
@@ -72,7 +80,7 @@ async function generateChunk(
 	chunk: number,
 	chunks: number,
 ): Promise<ChunkOutcome> {
-	const baseline = normalizeOutline(input);
+	const baseline = formatOutline(input, map);
 	let feedback: string[] = [];
 	let bestScore = 0;
 	let bestProblems: string[] = [];
@@ -95,7 +103,7 @@ async function generateChunk(
 		}
 
 		const { title: newTitle, body } = splitTitle(raw);
-		const lines = normalizeOutline(body);
+		const lines = formatOutline(body, map);
 		const v = validate(input, lines, map, opts.threshold);
 		if (v.ok) return { lines, title: newTitle, ok: true, score: v.score, attempts: attempt, problems: [] };
 		if (v.score >= bestScore) {
@@ -114,6 +122,32 @@ function acceptTitle(original: string, candidate?: string): string {
 	return compareText(original, t).score >= 0.8 ? t : original;
 }
 
+async function suggestTerms(
+	title: string,
+	lines: string[],
+	llm: LlmClient,
+	opts: RewriteOptions,
+): Promise<TermSuggestion[]> {
+	const g = opts.glossary;
+	if (!g) return [];
+	if (opts.isCancelled?.()) throw new CancelledError();
+	const text = protect(lines).lines.join('\n');
+	let raw: string;
+	try {
+		raw = await llm.chat(buildTermMessages(title, text), { temperature: 0, numCtx: estimateCtx(text.length) });
+	} catch (e) {
+		if (e instanceof EmptyResponseError) return [];
+		throw e;
+	}
+	return validateTerms(parseTermLines(raw), {
+		text,
+		glossary: g.name,
+		existing: g.existing,
+		known: opts.knownTerms ?? new Set(),
+		aliases: g.aliases,
+	});
+}
+
 export async function rewriteSection(
 	sec: SectionLike,
 	llm: LlmClient,
@@ -121,13 +155,15 @@ export async function rewriteSection(
 ): Promise<SectionResult> {
 	const raw = sec.body;
 	const { lines: protectedLines, map } = protect(raw);
-	const baselineLines = restore(normalizeOutline(protectedLines.join('\n')), map);
+	const baselineLines = restore(formatOutline(protectedLines.join('\n'), map), map);
 	const base = {
 		id: sec.id,
 		depth: sec.depth,
 		originalTitle: sec.title,
 		baselineLines,
 		useBaseline: false,
+		terms: [] as TermSuggestion[],
+		rejectedHunks: [] as number[],
 	};
 
 	if (raw.length === 0 || !hasProse(protectedLines)) {
@@ -157,8 +193,10 @@ export async function rewriteSection(
 
 	const lines = restore(outLines, map);
 	const finalTitle = sec.depth === 0 || failed ? sec.title : acceptTitle(sec.title, newTitle);
+	const terms = !failed && opts.glossary ? await suggestTerms(title, lines, llm, opts) : [];
 	return {
 		...base,
+		terms,
 		title: finalTitle,
 		lines,
 		status: failed ? 'fallback' : 'ok',
@@ -176,10 +214,12 @@ export async function rewriteSections(
 	onStart?: (index: number, total: number, sec: SectionLike) => void,
 ): Promise<Map<string, SectionResult>> {
 	const results = new Map<string, SectionResult>();
+	const known = new Set(opts.knownTerms ?? []);
 	for (let i = 0; i < sections.length; i++) {
 		if (opts.isCancelled?.()) throw new CancelledError();
 		onStart?.(i, sections.length, sections[i]);
-		const r = await rewriteSection(sections[i], llm, opts);
+		const r = await rewriteSection(sections[i], llm, { ...opts, knownTerms: known });
+		r.terms.filter((t) => t.accepted).forEach((t) => known.add(t.term.toLowerCase()));
 		results.set(sections[i].id, r);
 		onDone?.(i, sections.length, sections[i], r);
 	}
