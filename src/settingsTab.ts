@@ -111,8 +111,8 @@ export class NoteRewriterSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName('Fachbegriffe & Glossar')
 			.setDesc(
-				'Zweiter Durchgang: Das Modell schlägt Fachbegriffe vor. Im Review wählst du aus; übernommene Begriffe werden ' +
-					'beim ersten Vorkommen fett und mit dem Glossar verlinkt, samt Kurzdefinition aus deinem Text.',
+				'Zweiter Durchgang: Das Modell schlägt Fachbegriffe vor. Du wählst in einem eigenen Dialog aus; übernommene Begriffe werden ' +
+					'beim ersten Vorkommen fett markiert (kein Link) und mit Definition und Quelle ins Glossar eingetragen.',
 			)
 			.addToggle((t) =>
 				t.setValue(s.glossaryEnabled).onChange(async (v) => {

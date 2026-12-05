@@ -91,3 +91,8 @@
 .nr-picker .nr-picker-row { padding-top: 2px; padding-bottom: 2px; }
 .nr-picker .nr-toolbar button { font-size: var(--font-ui-smaller); }
 .nr-context { flex: 1 1 100%; font-size: var(--font-ui-smaller); color: var(--text-muted); font-family: var(--font-monospace); }
+
+/* Fachbegriff-Auswahl */
+.nr-termrow { padding: 4px 10px 6px; border-top: 1px solid var(--background-modifier-border); }
+.nr-termrow .nr-context { margin: 2px 0 0 24px; }
+.nr-hit { font-weight: var(--font-bold); color: var(--text-normal); background: rgba(var(--color-yellow-rgb), 0.3); }

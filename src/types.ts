@@ -33,7 +33,12 @@ export interface TermSuggestion {
 	grounded: number;
 	accepted: boolean;
 	inGlossary: boolean;
+	/** Der Glossar-Eintrag hat bereits eine Definition (wird nicht überschrieben). */
+	hasDefinition: boolean;
 }
+
+/** full = KI formatiert (+ Glossar), format = nur deterministisch formatieren (ohne KI), terms = nur Fachbegriffe & Glossar. */
+export type RewriteMode = 'full' | 'format' | 'terms';
 
 export type SectionStatus = 'ok' | 'fallback' | 'skipped';
 

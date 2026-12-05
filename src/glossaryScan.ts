@@ -5,7 +5,7 @@
  * Nie angefasst: Frontmatter, Überschriften, Code, Math, Links, Tags, Einbettungen, Kommentare.
  */
 import { mask, plainRe } from './glossary';
-import { HEADING, protectedMask } from './parser';
+import { holdLines, unhold } from './hold';
 import { protect, restore } from './protect';
 
 export interface GlossaryItem {
@@ -22,27 +22,6 @@ export interface LinkedOccurrence {
 	context: string;
 }
 
-function holdLines(lines: string[]): { lines: string[]; held: string[] } {
-	const held: string[] = [];
-	const out = [...lines];
-	const hold = (k: number) => {
-		held.push(out[k]);
-		out[k] = `⟦H${held.length - 1}⟧`;
-	};
-	let start = 0;
-	if (out[0]?.trim() === '---') {
-		const close = out.findIndex((l, k) => k > 0 && (l.trim() === '---' || l.trim() === '...'));
-		if (close > 0) {
-			for (let k = 0; k <= close; k++) hold(k);
-			start = close + 1;
-		}
-	}
-	// Code-Fences und $$-Blöcke sowie Überschriften bleiben komplett unberührt
-	const fenced = protectedMask(out);
-	for (let k = start; k < out.length; k++) if (fenced[k] || HEADING.test(out[k])) hold(k);
-	return { lines: out, held };
-}
-
 export function linkInNote(
 	text: string,
 	items: GlossaryItem[],
@@ -51,7 +30,7 @@ export function linkInNote(
 ): { text: string; linked: LinkedOccurrence[] } {
 	const norm = text.replace(/\r\n?/g, '\n');
 	const lower = norm.toLowerCase();
-	const { lines, held } = holdLines(norm.split('\n'));
+	const { lines, held } = holdLines(norm.split('\n'), { frontmatter: true, headings: true });
 	const { lines: pl, map } = protect(lines, { blocks: false });
 	let work = pl.join('\n');
 	const done: { term: string; surface: string }[] = [];
@@ -69,15 +48,16 @@ export function linkInNote(
 	}
 	if (done.length === 0) return { text, linked: [] };
 
-	const joined = restore(work.split('\n'), map).join('\n').replace(/⟦H(\d+)⟧/g, (_, i) => held[Number(i)]);
-	const outLines = joined.split('\n');
+	const joined = restore(work.split('\n'), map).join('\n');
+	const restored = unhold(joined, held);
+	const outLines = restored.split('\n');
 	const linked = done.map((d) => {
 		const needle = `[[${glossary}#${d.term}|${d.surface}]]`;
-		const idx = joined.indexOf(needle);
-		const line = joined.slice(0, idx).split('\n').length;
+		const idx = restored.indexOf(needle);
+		const line = restored.slice(0, idx).split('\n').length;
 		return { ...d, line, context: outLines[line - 1].trim().slice(0, 200) };
 	});
-	return { text: text.includes('\r\n') ? joined.replace(/\n/g, '\r\n') : joined, linked };
+	return { text: text.includes('\r\n') ? restored.replace(/\n/g, '\r\n') : restored, linked };
 }
 
 export const findUnlinked = (text: string, items: GlossaryItem[], glossary: string): LinkedOccurrence[] =>

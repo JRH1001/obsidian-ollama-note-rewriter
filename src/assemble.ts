@@ -56,8 +56,8 @@ function withInlineTag(header: string[], tag: string): string[] {
 
 export interface BuildOptions {
 	addInlineTag?: boolean;
-	/** Basename der Glossar-Notiz; ohne Angabe werden keine Begriffe angewendet. */
-	glossaryName?: string;
+	/** Akzeptierte Fachbegriffe fett markieren. */
+	markTerms?: boolean;
 	/** Aliase bestehender Glossar-Einträge. */
 	aliases?: Map<string, string[]>;
 }
@@ -78,8 +78,8 @@ export function buildOutput(
 		if (r) {
 			const picked = pickResult(r);
 			let lines = picked.lines;
-			if (options.glossaryName && r.terms.length > 0) {
-				const a = applyTerms(lines, r.terms, options.glossaryName, options.aliases);
+			if (options.markTerms && r.terms.length > 0) {
+				const a = applyTerms(lines, r.terms, options.aliases);
 				lines = a.lines;
 				a.applied.forEach((t) => applied.push({ term: t.term, definition: t.definition, section: picked.title }));
 			}
@@ -103,6 +103,33 @@ export function buildOutput(
 
 	if (parsed.footer.length > 0) out.push('', ...parsed.footer);
 	return { text: out.join('\n').replace(/\s+$/, '') + '\n', applied };
+}
+
+/**
+ * Modus „nur Fachbegriffe & Glossar“: Der Originaltext bleibt Zeichen für Zeichen erhalten; ersetzt
+ * wird ausschließlich in akzeptierten Begriffen Fettdruck gesetzt, innerhalb ihrer Zeile (Zeilenzahl ändert sich nie).
+ */
+export function buildTermsOnly(
+	original: string,
+	parsed: ParsedNote,
+	results: Map<string, SectionResult>,
+	options: { aliases?: Map<string, string[]> },
+): { text: string; applied: GlossaryEntry[] } {
+	const crlf = original.includes('\r\n');
+	const lines = original.replace(/\r\n?/g, '\n').split('\n');
+	const applied: GlossaryEntry[] = [];
+	for (const sec of flatten(parsed.root)) {
+		const r = results.get(sec.id);
+		if (!r || r.terms.length === 0) continue;
+		const start = sec.line + (sec.depth > 0 ? 1 : 0);
+		const body = lines.slice(start, sec.endLine + 1);
+		const a = applyTerms(body, r.terms, options.aliases, { preserve: true });
+		if (a.lines.length !== body.length) continue;
+		lines.splice(start, body.length, ...a.lines);
+		a.applied.forEach((t) => applied.push({ term: t.term, definition: t.definition, section: sec.title }));
+	}
+	const text = lines.join('\n');
+	return { text: crlf ? text.replace(/\n/g, '\r\n') : text, applied };
 }
 
 export function assemble(

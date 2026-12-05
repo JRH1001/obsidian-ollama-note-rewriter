@@ -1,10 +1,16 @@
 import { Modal, type App } from 'obsidian';
-import type { Section } from '../types';
+import type { RewriteMode, Section } from '../types';
+
+export interface PickResult {
+	ids: Set<string>;
+	mode: RewriteMode;
+}
 
 /** Baumansicht der Abschnitte mit Häkchen; ein Haken auf einem Abschnitt wählt auch seine Unterabschnitte. */
 export class SectionPickerModal extends Modal {
-	private result: Set<string> | null = null;
-	private resolver!: (r: Set<string> | null) => void;
+	private result: PickResult | null = null;
+	private resolver!: (r: PickResult | null) => void;
+	private mode: RewriteMode;
 	private countEl!: HTMLElement;
 	private startBtn!: HTMLButtonElement;
 	private boxes: HTMLInputElement[] = [];
@@ -13,11 +19,13 @@ export class SectionPickerModal extends Modal {
 		app: App,
 		private readonly sections: Section[],
 		private readonly selected: Set<string>,
+		mode: RewriteMode = 'full',
 	) {
 		super(app);
+		this.mode = mode;
 	}
 
-	openAndWait(): Promise<Set<string> | null> {
+	openAndWait(): Promise<PickResult | null> {
 		return new Promise((resolve) => {
 			this.resolver = resolve;
 			this.open();
@@ -32,6 +40,18 @@ export class SectionPickerModal extends Modal {
 			cls: 'nr-summary',
 			text: 'Nur gewählte Abschnitte werden formatiert. Alle anderen bleiben Zeichen für Zeichen unverändert.',
 		});
+
+		const modeRow = contentEl.createDiv({ cls: 'nr-toolbar' });
+		modeRow.createSpan({ text: 'Modus: ' });
+		const sel = modeRow.createEl('select');
+		const modes: [RewriteMode, string][] = [
+			['full', 'KI formatiert (+ Fachbegriffe, falls aktiv)'],
+			['format', 'Nur formatieren, ohne KI'],
+			['terms', 'Nur Fachbegriffe & Glossar (Text unverändert)'],
+		];
+		for (const [value, text] of modes) sel.createEl('option', { value, text });
+		sel.value = this.mode;
+		sel.addEventListener('change', () => (this.mode = sel.value as RewriteMode));
 
 		const quick = contentEl.createDiv({ cls: 'nr-toolbar' });
 		quick.createEl('button', { text: 'Alle' }).addEventListener('click', () => this.setAll(true));
@@ -64,7 +84,7 @@ export class SectionPickerModal extends Modal {
 		footer.createEl('button', { text: 'Abbrechen' }).addEventListener('click', () => this.close());
 		this.startBtn = footer.createEl('button', { cls: 'mod-cta' });
 		this.startBtn.addEventListener('click', () => {
-			this.result = new Set(this.selected);
+			this.result = { ids: new Set(this.selected), mode: this.mode };
 			this.resolver(this.result);
 			this.close();
 		});

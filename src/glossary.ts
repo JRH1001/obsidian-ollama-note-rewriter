@@ -1,8 +1,9 @@
 /**
- * Fachbegriffe & Glossar. Das Modell macht nur VORSCHLÄGE; Fettdruck, Links und Glossar-Einträge
- * setzt ausschließlich dieser Code – deterministisch und nur an Stellen, die verifiziert sind.
+ * Fachbegriffe & Glossar. Das Modell macht nur VORSCHLÄGE; Fettdruck und Glossar-Einträge
+ * (Definition + Quelle als Stichpunkte) setzt ausschließlich dieser Code – deterministisch und nur an Stellen, die verifiziert sind.
  */
 import { tokEq, tokenize } from './compare';
+import { holdLines, unhold } from './hold';
 import { stripModelNoise } from './outline';
 import { GUARDED_PATTERNS, protect, restore } from './protect';
 import type { TermSuggestion } from './types';
@@ -21,9 +22,7 @@ function formsSource(forms: string[]): string {
 }
 /** Wort (inkl. Beugung/Alias) mit Wortgrenzen; Gruppe 1 = tatsächliche Schreibweise im Text. */
 export const plainRe = (forms: string[]) => new RegExp(`(?<![\\p{L}\\p{N}])(${formsSource(forms)})(?![\\p{L}\\p{N}])`, 'u');
-const boldRe = (forms: string[]) => new RegExp(`\\*\\*(${formsSource(forms)})\\*\\*`, 'u');
-
-export const glossaryLink = (glossary: string, term: string, surface = term) => `**[[${glossary}#${term}|${surface}]]**`;
+export const boldRe = (forms: string[]) => new RegExp(`\\*\\*(${formsSource(forms)})\\*\\*`, 'u');
 
 export interface RawTerm {
 	term: string;
@@ -79,6 +78,8 @@ export interface TermContext {
 	known: Set<string>;
 	/** Aliase bestehender Glossar-Einträge (Schlüssel: kleingeschriebener Begriff). */
 	aliases?: Map<string, string[]>;
+	/** Kleingeschriebene Begriffe, deren Glossar-Eintrag bereits eine Definition hat. */
+	withDefinition?: Set<string>;
 }
 
 export function validateTerms(raw: RawTerm[], ctx: TermContext): TermSuggestion[] {
@@ -89,52 +90,54 @@ export function validateTerms(raw: RawTerm[], ctx: TermContext): TermSuggestion[
 		const key = r.term.toLowerCase();
 		if (!TERM_OK.test(r.term) || !/\p{L}/u.test(r.term)) continue;
 		if (seen.has(key) || ctx.known.has(key)) continue;
-		if (lowerText.includes(`[[${ctx.glossary.toLowerCase()}#${key}|`)) continue; // schon verlinkt
-		if (!findTerm(ctx.text, [r.term, ...(ctx.aliases?.get(key) ?? [])])) continue; // muss wörtlich im Text stehen
+		if (lowerText.includes(`[[${ctx.glossary.toLowerCase()}#${key}|`)) continue; // schon verlinkt (Notizen älterer Versionen)
+		const forms = [r.term, ...(ctx.aliases?.get(key) ?? [])];
+		if (!findTerm(ctx.text, forms)) continue; // muss wörtlich im Text stehen
+		const inGlossary = ctx.existing.has(key);
+		if (inGlossary && boldRe(forms).test(ctx.text)) continue; // schon fett markiert und im Glossar: nichts zu tun
 		seen.add(key);
 
 		const definition = r.definition.replace(/[|\n]/g, ' ').replace(/^["„“]+|["“”]+$/g, '').slice(0, 250).trim();
 		const grounded = definition ? groundedness(definition, ctx.text) : 0;
-		const inGlossary = ctx.existing.has(key);
 		const accepted = inGlossary || (definition ? grounded >= 0.6 : r.kind === 'def');
-		out.push({ term: r.term, kind: r.kind, definition, grounded, accepted, inGlossary });
+		out.push({ term: r.term, kind: r.kind, definition, grounded, accepted, inGlossary, hasDefinition: ctx.withDefinition?.has(key) ?? false });
 		if (out.length >= MAX_TERMS) break;
 	}
 	return out;
 }
 
 /**
- * Setzt akzeptierte Begriffe um: `**[[Glossar#Begriff|Schreibweise]]**` – nur das erste Vorkommen,
- * auch in gebeugter Form oder als Alias (z. B. „Fakultäten“ → Eintrag „Fakultät“).
+ * Markiert akzeptierte Begriffe fett (`**Schreibweise**`, kein Link) – nur das erste Vorkommen,
+ * auch in gebeugter Form oder als Alias (z. B. „Fakultäten“ → Eintrag „Fakultät“). Bereits fetter
+ * Text bleibt wie er ist und zählt als angewendet.
  */
 export function applyTerms(
 	lines: string[],
 	terms: TermSuggestion[],
-	glossary: string,
 	aliases?: Map<string, string[]>,
+	opts: { preserve?: boolean } = {},
 ): { lines: string[]; applied: TermSuggestion[] } {
 	const accepted = terms.filter((t) => t.accepted);
 	if (accepted.length === 0) return { lines, applied: [] };
 
-	const { lines: pl, map } = protect(lines);
+	// preserve: Originaltext nicht umformatieren (nur Begriffe ersetzen); Blöcke und Tabellen bleiben unberührt
+	const hold = opts.preserve ? holdLines(lines, { frontmatter: false, headings: false }) : { lines, held: [] as string[] };
+	const { lines: pl, map } = protect(hold.lines, { blocks: !opts.preserve });
 	let text = pl.join('\n');
 	const applied: TermSuggestion[] = [];
 	for (const t of accepted) {
 		const forms = [t.term, ...(aliases?.get(t.term.toLowerCase()) ?? [])];
-		const bold = boldRe(forms).exec(text);
-		if (bold) {
-			// bereits fett → nur verlinken
-			text = text.slice(0, bold.index) + glossaryLink(glossary, t.term, bold[1]) + text.slice(bold.index + bold[0].length);
-			applied.push(t);
+		if (boldRe(forms).test(text)) {
+			applied.push(t); // schon fett: nichts zu tun
 			continue;
 		}
 		const { masked, unmask } = mask(text);
 		const m = plainRe(forms).exec(masked);
 		if (!m) continue;
-		text = unmask(masked.slice(0, m.index) + glossaryLink(glossary, t.term, m[1]) + masked.slice(m.index + m[0].length));
+		text = unmask(`${masked.slice(0, m.index)}**${m[1]}**${masked.slice(m.index + m[0].length)}`);
 		applied.push(t);
 	}
-	return { lines: restore(text.split('\n'), map), applied };
+	return { lines: restore(text.split('\n'), map).map((l) => unhold(l, hold.held)), applied };
 }
 
 export interface GlossaryEntry {
@@ -151,6 +154,17 @@ export interface GlossaryDef {
 	definition: string;
 }
 
+const DEF_BULLET = /^[-*]\s*Definition:\s*(.*)$/i;
+
+/** `- Definition: …` als Stichpunkt; ältere Einträge haben die Definition als einfache Zeile unter der Überschrift. */
+function definitionOf(block: string[]): string {
+	for (const l of block) {
+		const m = DEF_BULLET.exec(l);
+		if (m && m[1].trim() !== '') return m[1].trim();
+	}
+	return block.find((l) => l.trim() !== '' && !/^[-*]\s/.test(l))?.trim() ?? '';
+}
+
 /** Liest `## Begriff`-Einträge; Aliase stehen in einer Zeile `- Aliase: a, b`. */
 export function parseGlossary(text: string): Map<string, GlossaryDef> {
 	const out = new Map<string, GlossaryDef>();
@@ -165,7 +179,7 @@ export function parseGlossary(text: string): Map<string, GlossaryDef> {
 		out.set(m[1].toLowerCase(), {
 			term: m[1],
 			aliases: aliasLine ? aliasLine[1].split(/[,;]/).map((a) => a.trim()).filter(Boolean) : [],
-			definition: block.find((l) => l.trim() !== '' && !/^[-*]\s/.test(l))?.trim() ?? '',
+			definition: definitionOf(block),
 		});
 	}
 	return out;
@@ -181,7 +195,26 @@ export function linkedTermsInText(text: string, glossary: string): Set<string> {
 	return out;
 }
 
-/** Fügt neue Einträge an und ergänzt bei vorhandenen nur die Quelle – bestehende Definitionen bleiben. */
+/** Begriffe des Glossars, die in der Notiz bereits fett markiert sind (kleingeschrieben). */
+export function markedTermsInText(text: string, entries: Map<string, GlossaryDef>): Set<string> {
+	const out = new Set<string>();
+	for (const [key, e] of entries) if (boldRe([e.term, ...e.aliases]).test(text)) out.add(key);
+	return out;
+}
+
+/** Erste Zeile, in der der Begriff vorkommt – nur zur Anzeige im Auswahldialog. */
+export function termContext(lines: string[], forms: string[]): string {
+	const plain = plainRe(forms);
+	const bold = boldRe(forms);
+	const hit = lines.find((l) => bold.test(l) || plain.test(l));
+	return hit ? hit.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '').slice(0, 220) : '';
+}
+
+/**
+ * Fügt neue Einträge an (`## Begriff`, `- Definition: …`, `- Quelle: [[Notiz]] · Abschnitt`). Bei vorhandenen
+ * Einträgen bleibt die bestehende Definition unangetastet; fehlt sie, wird sie als Stichpunkt ergänzt,
+ * dazu die Quelle, falls sie noch nicht dasteht.
+ */
 export function planGlossary(
 	existing: string,
 	source: string,
@@ -194,18 +227,27 @@ export function planGlossary(
 
 	for (const e of entries) {
 		const src = `- Quelle: [[${source}]]${e.section ? ` · ${e.section}` : ''}`;
+		const def = e.definition.trim() ? `- Definition: ${e.definition.trim()}` : '';
 		const idx = lines.findIndex((l) => H2.exec(l)?.[1].toLowerCase() === e.term.toLowerCase());
 		if (idx >= 0) {
 			let end = idx + 1;
 			while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++;
-			if (lines.slice(idx, end).some((l) => l.includes(`[[${source}]]`))) continue;
-			let last = end - 1;
-			while (last > idx && lines[last].trim() === '') last--;
-			lines.splice(last + 1, 0, src);
-			updated.push(e.term);
+			let changed = false;
+			if (def && definitionOf(lines.slice(idx + 1, end)) === '') {
+				lines.splice(idx + 1, 0, def);
+				end++;
+				changed = true;
+			}
+			if (!lines.slice(idx, end).some((l) => l.includes(`[[${source}]]`))) {
+				let last = end - 1;
+				while (last > idx && lines[last].trim() === '') last--;
+				lines.splice(last + 1, 0, src);
+				changed = true;
+			}
+			if (changed) updated.push(e.term);
 		} else {
 			while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
-			lines.push('', `## ${e.term}`, ...(e.definition ? [e.definition] : []), src);
+			lines.push('', `## ${e.term}`, ...(def ? [def] : []), src);
 			added.push(e.term);
 		}
 	}

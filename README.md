@@ -8,7 +8,7 @@ Obsidian-Plugin, das unordentliche Mitschriften mit einem **lokalen Ollama-Model
 - Zeigt vor dem Speichern ein Review (Original ↔ neu, inhaltliche Abweichungen markiert)
 - Formatiert wahlweise nur **ausgewählte Abschnitte** oder den Abschnitt unter dem Cursor – alles andere bleibt Zeichen für Zeichen unverändert
 - Review **pro inhaltlicher Änderung**: einzelne Korrekturen annehmen oder auf den Originalwortlaut zurücksetzen
-- Schlägt **Fachbegriffe** vor, die (nach deiner Freigabe) fett + mit einem **globalen Glossar** verlinkt werden
+- Schlägt **Fachbegriffe** vor, die du in einem Dialog auswählst: im Text **fett** markiert, im **globalen Glossar** mit Definition und Quelle
 - Speichert mit dem Tag `#rewritten`
 
 Getestet mit `gemma4:26b` (Gemma 4 26B-A4B) und `qwen3.5:35b-a3b`; jedes andere Ollama-Chatmodell funktioniert ebenfalls.
@@ -74,7 +74,9 @@ Notiz öffnen → Befehlspalette:
 | Befehl | Wirkung |
 |---|---|
 | **Aktive Notiz mit Ollama neu formatieren** (auch Ribbon ✨ und Rechtsklick auf die Datei) | ganze Notiz |
-| **Ausgewählte Abschnitte … neu formatieren …** | Baumansicht mit Häkchen (ein Haken wählt Unterabschnitte mit) |
+| **Aktive Notiz nur formatieren (ohne KI)** | rein deterministisch: Hierarchie, Einrückung, Stichpunkte, Bild-Ebene, Tag – ohne Ollama, ohne Modell, sofort fertig |
+| **Aktive Notiz: nur Fachbegriffe & Glossar (ohne Umformatieren)** | das Modell schlägt nur Begriffe vor; der Text bleibt Zeichen für Zeichen erhalten, nur die gewählten Begriffe werden fett markiert |
+| **Ausgewählte Abschnitte … neu formatieren …** | Baumansicht mit Häkchen (ein Haken wählt Unterabschnitte mit) und **Modus-Auswahl** (KI / ohne KI / nur Begriffe) |
 | **Abschnitt unter dem Cursor … neu formatieren** | der Abschnitt, in dem der Cursor steht, samt Unterabschnitten |
 | **Glossar prüfen: unverlinkte Begriffe in Notizen finden** | scannt den Vault, siehe unten |
 
@@ -88,29 +90,39 @@ Nicht gewählte Abschnitte werden nicht verändert (nicht einmal die Einrückung
    - Filter „Nur Abschnitte mit inhaltlichen Abweichungen / Fallback“
 3. **Übernehmen** speichert, **Verwerfen** ändert nichts, **Alles neu generieren** startet neu.
 
+## Modi im Überblick
+
+| Modus | KI nötig | Text umformatiert | `#rewritten` | Glossar |
+|---|---|---|---|---|
+| KI formatiert (Standard) | ja | ja | ja | optional (Einstellung) |
+| Nur formatieren (ohne KI) | **nein** | ja, nur Struktur (keine Wortänderung, keine Tippfehlerkorrektur) | ja | nein |
+| Nur Fachbegriffe & Glossar | ja (nur Begriffe) | **nein** | nein | ja, auch bei deaktivierter Einstellung |
+
+Das Review läuft in allen Modi. Im Modus „nur Fachbegriffe“ siehst du links den Originalabschnitt, rechts denselben Abschnitt mit den gewählten Begriffen. Zeilen von Code-Blöcken, `$$`-Blöcken und Tabellen werden dabei nie angefasst (ein Alias-Link würde eine Tabelle zerreißen). Willst du vorhandene Glossar-Begriffe ganz ohne KI verlinken, nutze **Glossar prüfen**.
+
 ## Fachbegriffe & Glossar
 
 Zweiter Durchgang pro Abschnitt (abschaltbar in den Einstellungen). **Das Modell schlägt nur vor – den Text ändert ausschließlich der Code:**
 
 1. Das Modell liefert Zeilen `BEGRIFF | def/key | DEFINITION`. `def` = im Text ausdrücklich eingeführt (z. B. „Def.“, „heißt“, „nennt man“), `key` = zentraler Fachbegriff.
-2. Der Code verwirft alles, was nicht **wörtlich** im Abschnitt steht, Sonderzeichen enthält oder bereits verlinkt/vergeben ist. Jeder Begriff kommt pro Notiz nur einmal vor (erster Abschnitt gewinnt).
-3. Die Kurzdefinition muss **aus deinem Text belegt** sein: Das Review zeigt „x % im Text belegt“. Unbelegte Definitionen sind standardmäßig abgewählt; `key`-Begriffe ohne Definition ebenfalls.
-4. Im Review pro Begriff: Häkchen, Definition editierbar. Oben steht, welche Glossar-Einträge neu entstehen bzw. nur eine Quelle bekommen.
-5. Beim Übernehmen wird das **erste Vorkommen** zu `**[[Glossar#Begriff|Begriff]]**` – nie in Formeln, Code, Links, Tags oder Einbettungen; bereits fetter Text wird nur verlinkt.
-6. Die Glossar-Notiz (Standard `Glossar.md`) wird bei Bedarf angelegt: pro Begriff eine `## Überschrift`, Kurzdefinition und `- Quelle: [[Notiz]] · Abschnitt`. **Bestehende Einträge und Definitionen bleiben unverändert**, es wird höchstens eine Quelle ergänzt.
-
-Ein zweiter Lauf über dieselbe Notiz ist stabil: bereits verlinkte Begriffe werden nicht erneut vorgeschlagen.
-
-**Beugungen & Aliase:** Der Begriff wird auch in gebeugter Form gefunden („Binomialkoeffizienten“ → Eintrag „Binomialkoeffizient“); der Link behält die Schreibweise aus dem Text. Das gilt nur für Begriffe ab 4 Zeichen. Weitere Schreibweisen trägst du im Glossar-Eintrag ein:
+2. Der Code verwirft alles, was nicht **wörtlich** im Abschnitt steht, Sonderzeichen enthält oder in der Notiz schon vergeben ist. Jeder Begriff kommt pro Notiz nur einmal vor (erster Abschnitt gewinnt). Ein Begriff, der schon fett markiert ist **und** im Glossar steht, wird nicht erneut vorgeschlagen.
+3. Die Kurzdefinition muss **aus deinem Text belegt** sein („x % im Text belegt“). Unbelegte Definitionen sind standardmäßig abgewählt; `key`-Begriffe ohne Definition ebenfalls.
+4. **Zuerst** erscheint ein eigener Auswahldialog mit allen gefundenen Begriffen, je mit der Textstelle, in der sie vorkommen. Pro Begriff: Häkchen, Definition editierbar; dazu „Alle“, „Keine“, „Nur eingeführte Definitionen“. Danach folgt das normale Review (dort lässt sich die Auswahl pro Abschnitt weiter anpassen).
+5. **Markieren heißt Fettdruck, kein Link:** Das erste Vorkommen wird zu `**Begriff**` – nie in Formeln, Code, Links, Tags, Tabellen oder Einbettungen. Bereits fetter Text bleibt, wie er ist.
+6. Das Glossar (Standard `Glossar.md`) wird bei Bedarf angelegt: pro Begriff eine `## Überschrift`, die **Definition als Stichpunkt** und die Quelle als Stichpunkt. **Bestehende Definitionen bleiben unverändert**; fehlt bei einem vorhandenen Eintrag die Definition, wird sie als Stichpunkt ergänzt, dazu die Quelle der Notiz.
 
 ```markdown
 ## Fakultät
-Anzahl der Anordnungen von n Elementen.
+- Definition: Anzahl der Anordnungen von n Elementen.
 - Aliase: n-Fakultät, Faktorielle
 - Quelle: [[Vollständige Induktion]] · Fakultät:
 ```
 
-**Glossar prüfen** (Befehl): findet in allen Notizen Glossar-Begriffe (inkl. Beugungen und Aliase), die noch nicht verlinkt sind. Du wählst im Dialog aus; gesetzt wird pro Notiz und Begriff nur das erste Vorkommen als einfacher Link `[[Glossar#Begriff|Schreibweise]]` (ohne Fettdruck). Nie angefasst werden Frontmatter, Überschriften, Code, Formeln, Links, Tags und Einbettungen. Im Glossar-Eintrag wird `- Quelle: [[Notiz]]` ergänzt – das ist zugleich die Liste „kommt vor in“ (Obsidians Backlinks-Ansicht der Glossar-Notiz zeigt zusätzlich alle verlinkenden Notizen).
+Ein zweiter Lauf über dieselbe Notiz ist stabil.
+
+**Beugungen & Aliase:** Der Begriff wird auch in gebeugter Form gefunden („Binomialkoeffizienten“ → Eintrag „Binomialkoeffizient“); markiert wird die Schreibweise aus dem Text. Das gilt nur für Begriffe ab 4 Zeichen. Weitere Schreibweisen trägst du im Glossar-Eintrag in der Zeile `- Aliase:` ein.
+
+**Glossar prüfen** (separater Befehl): findet in allen Notizen Glossar-Begriffe (inkl. Beugungen und Aliase), die noch nicht verlinkt sind, und setzt nach deiner Auswahl pro Notiz und Begriff einen einfachen Link `[[Glossar#Begriff|Schreibweise]]` auf das erste Vorkommen (ohne Fettdruck). Nie angefasst werden Frontmatter, Überschriften, Code, Formeln, Links, Tags, Tabellen und Einbettungen. Im Glossar-Eintrag wird `- Quelle: [[Notiz]]` ergänzt – das ist zugleich die Liste „kommt vor in“.
 
 ## Wie die Inhaltstreue gesichert wird
 

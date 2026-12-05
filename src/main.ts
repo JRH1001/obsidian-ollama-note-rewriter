@@ -1,17 +1,18 @@
 import { MarkdownView, Notice, Plugin, TFile, normalizePath } from 'obsidian';
-import { REWRITTEN_TAG, buildOutput } from './assemble';
-import { linkedTermsInText, parseGlossary, planGlossary, type GlossaryDef, type GlossaryEntry } from './glossary';
+import { REWRITTEN_TAG, buildOutput, buildTermsOnly } from './assemble';
+import { linkedTermsInText, markedTermsInText, parseGlossary, planGlossary, type GlossaryDef, type GlossaryEntry } from './glossary';
 import { findUnlinked, linkInNote, type GlossaryItem } from './glossaryScan';
 import { OllamaClient } from './ollama';
 import { flatten, parseNote, sectionAtLine, subtreeIds } from './parser';
 import { rewriteSection, rewriteSections, type RewriteOptions } from './pipeline';
 import { DEFAULT_SETTINGS, MAX_CHUNK_CHARS, type RewriterSettings } from './settings';
 import { NoteRewriterSettingTab } from './settingsTab';
-import { CancelledError, type ParsedNote, type Section, type SectionResult } from './types';
+import { CancelledError, type LlmClient, type ParsedNote, type RewriteMode, type Section, type SectionResult } from './types';
 import { GlossaryCheckModal, type CheckGroup } from './ui/GlossaryCheckModal';
 import { ProgressModal } from './ui/ProgressModal';
 import { ReviewModal, type BuildResult } from './ui/ReviewModal';
 import { SectionPickerModal } from './ui/SectionPickerModal';
+import { TermPickerModal } from './ui/TermPickerModal';
 
 const COMMAND_NAME = 'Aktive Notiz mit Ollama neu formatieren';
 
@@ -21,11 +22,18 @@ interface GlossaryCtx {
 	name: string;
 	text: string;
 	existing: Set<string>;
+	/** Begriffe, deren Eintrag bereits eine Definition hat. */
+	withDefinition: Set<string>;
 	entries: Map<string, GlossaryDef>;
 	aliases: Map<string, string[]>;
 }
 
-type Scope = { mode: 'all' } | { mode: 'pick' } | { mode: 'cursor'; line: number };
+type Scope = { kind: 'all' } | { kind: 'pick' } | { kind: 'cursor'; line: number };
+
+/** Platzhalter-Client für den Modus ohne KI: darf nie aufgerufen werden. */
+const NO_LLM: LlmClient = {
+	chat: () => Promise.reject(new Error('Dieser Modus läuft ohne KI.')),
+};
 
 export default class NoteRewriterPlugin extends Plugin {
 	prefs!: RewriterSettings;
@@ -52,12 +60,34 @@ export default class NoteRewriterPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: 'format-only-no-ai',
+			name: 'Aktive Notiz nur formatieren (ohne KI)',
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== 'md') return false;
+				if (!checking) void this.rewrite(file, { kind: 'all' }, 'format');
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: 'terms-only',
+			name: 'Aktive Notiz: nur Fachbegriffe & Glossar (ohne Umformatieren)',
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== 'md') return false;
+				if (!checking) void this.rewrite(file, { kind: 'all' }, 'terms');
+				return true;
+			},
+		});
+
+		this.addCommand({
 			id: 'rewrite-selected-sections',
 			name: 'Ausgewählte Abschnitte mit Ollama neu formatieren …',
 			checkCallback: (checking) => {
 				const file = this.app.workspace.getActiveFile();
 				if (!file || file.extension !== 'md') return false;
-				if (!checking) void this.rewrite(file, { mode: 'pick' });
+				if (!checking) void this.rewrite(file, { kind: 'pick' });
 				return true;
 			},
 		});
@@ -120,21 +150,22 @@ export default class NoteRewriterPlugin extends Plugin {
 		const aliases = new Map<string, string[]>();
 		entries.forEach((e, k) => e.aliases.length > 0 && aliases.set(k, e.aliases));
 		const name = (path.split('/').pop() ?? path).replace(/\.md$/i, '');
-		return { path, name, text, existing: new Set(entries.keys()), entries, aliases };
+		const withDefinition = new Set([...entries].filter(([, e]) => e.definition !== '').map(([k]) => k));
+		return { path, name, text, existing: new Set(entries.keys()), withDefinition, entries, aliases };
 	}
 
-	private async loadGlossary(file: TFile): Promise<GlossaryCtx | null> {
-		if (!this.prefs.glossaryEnabled) return null;
+	private async loadGlossary(file: TFile, force = false): Promise<GlossaryCtx | null> {
+		if (!force && !this.prefs.glossaryEnabled) return null;
 		const g = await this.readGlossary();
 		return g.path === file.path ? null : g; // die Glossar-Notiz selbst nie mit Begriffen versehen
 	}
 
 	private async rewriteAtCursor(file: TFile, line: number): Promise<void> {
 		await this.app.workspace.getActiveViewOfType(MarkdownView)?.save(); // Zeilennummern müssen zur Datei passen
-		await this.rewrite(file, { mode: 'cursor', line });
+		await this.rewrite(file, { kind: 'cursor', line });
 	}
 
-	async rewrite(file: TFile, scope: Scope = { mode: 'all' }): Promise<void> {
+	async rewrite(file: TFile, scope: Scope = { kind: 'all' }, initialMode: RewriteMode = 'full'): Promise<void> {
 		if (this.busy) {
 			new Notice('Es läuft bereits eine Neuformatierung.');
 			return;
@@ -145,11 +176,13 @@ export default class NoteRewriterPlugin extends Plugin {
 			const parsed = parseNote(original);
 			const all = flatten(parsed.root);
 			let sections = all;
-			if (scope.mode === 'pick') {
-				const picked = await new SectionPickerModal(this.app, all, new Set(all.map((s) => s.id))).openAndWait();
+			let mode = initialMode;
+			if (scope.kind === 'pick') {
+				const picked = await new SectionPickerModal(this.app, all, new Set(all.map((s) => s.id)), mode).openAndWait();
 				if (!picked) return;
-				sections = all.filter((s) => picked.has(s.id));
-			} else if (scope.mode === 'cursor') {
+				sections = all.filter((s) => picked.ids.has(s.id));
+				mode = picked.mode;
+			} else if (scope.kind === 'cursor') {
 				const at = sectionAtLine(parsed.root, scope.line);
 				if (!at) {
 					new Notice('Der Cursor steht in keinem Abschnitt (z. B. im Kopf oder Schlussblock).');
@@ -162,18 +195,43 @@ export default class NoteRewriterPlugin extends Plugin {
 				new Notice('Keine Abschnitte zum Formatieren ausgewählt.');
 				return;
 			}
-			const client = new OllamaClient(this.prefs.ollamaUrl, this.prefs.model);
-			await client.ensureModel();
-			const glossary = await this.loadGlossary(file);
-			const glossaryOpt = glossary ? { name: glossary.name, existing: glossary.existing, aliases: glossary.aliases } : undefined;
-			// Begriffe, die in der Notiz schon verlinkt sind (auch in nicht gewählten Abschnitten), nicht erneut vorschlagen
-			const linkedBefore = glossary ? linkedTermsInText(original, glossary.name) : new Set<string>();
+			let client: LlmClient = NO_LLM;
+			if (mode !== 'format') {
+				const ollama = new OllamaClient(this.prefs.ollamaUrl, this.prefs.model);
+				await ollama.ensureModel();
+				client = ollama;
+			}
+			// „Nur formatieren“ nutzt kein Glossar (Vorschläge brauchen die KI); „Nur Fachbegriffe“ läuft auch bei deaktivierter Einstellung
+			const glossary = mode === 'format' ? null : await this.loadGlossary(file, mode === 'terms');
+			if (mode === 'terms' && !glossary) {
+				new Notice('Die Glossar-Notiz kann nicht gleichzeitig die zu bearbeitende Notiz sein.');
+				return;
+			}
+			const modeOptions: Partial<RewriteOptions> = { noAi: mode === 'format', termsOnly: mode === 'terms' };
+			const glossaryOpt = glossary
+				? { name: glossary.name, existing: glossary.existing, aliases: glossary.aliases, withDefinition: glossary.withDefinition }
+				: undefined;
+			// Begriffe, die in der Notiz schon markiert sind (auch in nicht gewählten Abschnitten), nicht erneut vorschlagen
+			const linkedBefore = glossary
+				? new Set([...linkedTermsInText(original, glossary.name), ...markedTermsInText(original, glossary.entries)])
+				: new Set<string>();
 
-			let results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore);
+			let results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore, modeOptions);
 			while (results) {
 				const current = results;
+				// Erst die gefundenen Fachbegriffe zur Auswahl zeigen, dann das Review
+				if (mode !== 'format' && [...current.values()].some((r) => r.terms.length > 0)) {
+					const choice = await new TermPickerModal(this.app, sections, current, mode, glossary?.aliases).openAndWait();
+					if (choice === 'cancel') {
+						new Notice('Abgebrochen – nichts wurde verändert.');
+						break;
+					}
+				}
 				const build = (): BuildResult => {
-					const out = buildOutput(parsed, current, { glossaryName: glossary?.name, aliases: glossary?.aliases });
+					const out =
+						mode === 'terms' && glossary
+							? buildTermsOnly(original, parsed, current, { aliases: glossary.aliases })
+							: buildOutput(parsed, current, { markTerms: !!glossary, aliases: glossary?.aliases });
 					const plan = glossary ? planGlossary(glossary.text, file.basename, out.applied) : null;
 					return { text: out.text, entries: out.applied, added: plan?.added ?? [], updated: plan?.updated ?? [] };
 				};
@@ -183,11 +241,15 @@ export default class NoteRewriterPlugin extends Plugin {
 					results: current,
 					build,
 					glossaryPath: glossary?.path,
+					mode,
+					markTerms: !!glossary,
+					aliases: glossary?.aliases,
 					regenerateSection: (sec) =>
 						rewriteSection(
 							sec,
 							client,
 							this.options({
+								...modeOptions,
 								glossary: glossaryOpt,
 								knownTerms: new Set([...linkedBefore, ...this.acceptedTerms(current, sec.id)]),
 							}),
@@ -195,10 +257,10 @@ export default class NoteRewriterPlugin extends Plugin {
 				}).openAndWait();
 
 				if (decision.action === 'regenerate') {
-					results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore);
+					results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore, modeOptions);
 					continue;
 				}
-				if (decision.action === 'accept') await this.save(file, original, parsed, decision.result, glossary);
+				if (decision.action === 'accept') await this.save(file, original, parsed, decision.result, glossary, mode);
 				else new Notice('Verworfen – nichts wurde verändert.');
 				break;
 			}
@@ -224,9 +286,10 @@ export default class NoteRewriterPlugin extends Plugin {
 	private async generateAll(
 		file: TFile,
 		sections: Section[],
-		client: OllamaClient,
+		client: LlmClient,
 		glossary: RewriteOptions['glossary'],
 		knownTerms: Set<string>,
+		modeOptions: Partial<RewriteOptions>,
 	): Promise<Map<string, SectionResult> | null> {
 		let cancelled = false;
 		const modal = new ProgressModal(this.app, file.basename, () => (cancelled = true));
@@ -236,6 +299,7 @@ export default class NoteRewriterPlugin extends Plugin {
 				sections,
 				client,
 				this.options({
+					...modeOptions,
 					glossary,
 					knownTerms,
 					isCancelled: () => cancelled,
@@ -269,6 +333,7 @@ export default class NoteRewriterPlugin extends Plugin {
 		parsed: ParsedNote,
 		result: BuildResult,
 		glossary: GlossaryCtx | null,
+		mode: RewriteMode,
 	): Promise<void> {
 		let target = file;
 
@@ -294,7 +359,8 @@ export default class NoteRewriterPlugin extends Plugin {
 			}
 		}
 
-		if (parsed.hasFrontmatter) {
+		// Im Modus „nur Fachbegriffe“ wird nichts umformatiert → kein #rewritten
+		if (parsed.hasFrontmatter && mode !== 'terms') {
 			await this.app.fileManager.processFrontMatter(target, (fm: Record<string, unknown>) => {
 				const cur = fm.tags;
 				const list = Array.isArray(cur)
@@ -312,7 +378,7 @@ export default class NoteRewriterPlugin extends Plugin {
 			await this.writeGlossary(glossary.path, target.basename, result.entries);
 			glossaryMsg = ` · Glossar: +${result.added.length} neu, ${result.updated.length} ergänzt`;
 		}
-		new Notice(`Gespeichert: ${target.basename} (#${REWRITTEN_TAG})${glossaryMsg}`);
+		new Notice(`Gespeichert: ${target.basename}${mode === 'terms' ? '' : ` (#${REWRITTEN_TAG})`}${glossaryMsg}`);
 		if (target !== file) await this.app.workspace.getLeaf(false).openFile(target);
 	}
 

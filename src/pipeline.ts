@@ -20,9 +20,13 @@ export interface RewriteOptions {
 	/** Ab dieser Länge werden Abschnitte an Top-Level-Stichpunkten in Teile zerlegt. */
 	maxChunkChars: number;
 	/** Aktiviert den Glossar-Durchgang (Fachbegriffe vorschlagen). */
-	glossary?: { name: string; existing: Set<string>; aliases?: Map<string, string[]> };
+	glossary?: { name: string; existing: Set<string>; aliases?: Map<string, string[]>; withDefinition?: Set<string> };
 	/** Kleingeschriebene Begriffe, die in der Notiz schon vergeben sind. */
 	knownTerms?: Set<string>;
+	/** Nur deterministisch formatieren: kein Modellaufruf. */
+	noAi?: boolean;
+	/** Nur Begriffe vorschlagen: Text nicht umformatieren. */
+	termsOnly?: boolean;
 	isCancelled?: () => boolean;
 	onAttempt?: (info: { attempt: number; max: number; chunk: number; chunks: number }) => void;
 }
@@ -145,7 +149,30 @@ async function suggestTerms(
 		existing: g.existing,
 		known: opts.knownTerms ?? new Set(),
 		aliases: g.aliases,
+		withDefinition: g.withDefinition,
 	});
+}
+
+/** Modus „nur Fachbegriffe“: Text bleibt wie er ist, das Modell schlägt nur Begriffe vor. */
+async function suggestSection(sec: SectionLike, llm: LlmClient, opts: RewriteOptions): Promise<SectionResult> {
+	const lines = sec.body;
+	const prose = lines.length > 0 && hasProse(protect(lines).lines);
+	const terms = prose && opts.glossary ? await suggestTerms(sec.depth === 0 ? 'Einleitung' : sec.title, lines, llm, opts) : [];
+	return {
+		id: sec.id,
+		depth: sec.depth,
+		originalTitle: sec.title,
+		title: sec.title,
+		lines,
+		baselineLines: lines,
+		status: 'ok',
+		score: 1,
+		attempts: terms.length > 0 ? 1 : 0,
+		problems: [],
+		useBaseline: false,
+		rejectedHunks: [],
+		terms,
+	};
 }
 
 export async function rewriteSection(
@@ -153,6 +180,7 @@ export async function rewriteSection(
 	llm: LlmClient,
 	opts: RewriteOptions,
 ): Promise<SectionResult> {
+	if (opts.termsOnly) return suggestSection(sec, llm, opts);
 	const raw = sec.body;
 	const { lines: protectedLines, map } = protect(raw);
 	const baselineLines = restore(formatOutline(protectedLines.join('\n'), map), map);
@@ -166,7 +194,7 @@ export async function rewriteSection(
 		rejectedHunks: [] as number[],
 	};
 
-	if (raw.length === 0 || !hasProse(protectedLines)) {
+	if (raw.length === 0 || opts.noAi || !hasProse(protectedLines)) {
 		return { ...base, title: sec.title, lines: baselineLines, status: 'skipped', score: 1, attempts: 0, problems: [] };
 	}
 

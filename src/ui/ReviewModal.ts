@@ -1,10 +1,11 @@
 import { Modal, Notice, type App } from 'obsidian';
 import { compareText, type Tok } from '../compare';
 import { pickResult, renderSection } from '../assemble';
+import { applyTerms } from '../glossary';
 import { baseText, computeHunks, newText } from '../hunks';
 import { trimBlank } from '../parser';
 import type { GlossaryEntry } from '../glossary';
-import type { Section, SectionResult } from '../types';
+import type { RewriteMode, Section, SectionResult } from '../types';
 
 export interface BuildResult {
 	text: string;
@@ -23,6 +24,10 @@ export interface ReviewDeps {
 	/** Baut Notiztext + Glossar-Änderungen aus dem aktuellen Review-Stand. */
 	build: () => BuildResult;
 	glossaryPath?: string;
+	mode: RewriteMode;
+	/** Akzeptierte Fachbegriffe werden fett markiert (und im Review so angezeigt). */
+	markTerms?: boolean;
+	aliases?: Map<string, string[]>;
 	regenerateSection: (sec: Section) => Promise<SectionResult>;
 }
 
@@ -82,9 +87,11 @@ export class ReviewModal extends Modal {
 		this.listEl = contentEl.createDiv({ cls: 'nr-list' });
 
 		const footer = contentEl.createDiv({ cls: 'nr-buttons' });
-		footer.createEl('button', { text: 'Alles neu generieren' }).addEventListener('click', () =>
-			this.finish({ action: 'regenerate' }),
-		);
+		if (this.deps.mode !== 'format') {
+			footer.createEl('button', { text: 'Alles neu generieren' }).addEventListener('click', () =>
+				this.finish({ action: 'regenerate' }),
+			);
+		}
 		footer.createEl('button', { text: 'Verwerfen' }).addEventListener('click', () => this.finish({ action: 'discard' }));
 		footer
 			.createEl('button', { text: 'Übernehmen', cls: 'mod-cta' })
@@ -105,16 +112,28 @@ export class ReviewModal extends Modal {
 	}
 
 	private texts(sec: Section, r: SectionResult) {
+		if (this.deps.mode === 'terms') {
+			// Originaltext bleibt; rechts mit den akzeptierten Begriffen in Fettdruck
+			const head = sec.depth > 0 ? sec.raw.slice(0, 1) : [];
+			const body = sec.raw.slice(sec.depth > 0 ? 1 : 0);
+			const applied = this.deps.markTerms ? applyTerms(body, r.terms, this.deps.aliases, { preserve: true }).lines : body;
+			const original = trimBlank([...head, ...body]).join('\n');
+			const next = trimBlank([...head, ...applied]).join('\n');
+			return { original, next, cmp: compareText(original, next) };
+		}
 		const original = [
 			...(sec.depth > 0 ? [`${'#'.repeat(Math.min(sec.depth, 6))} ${sec.title}`] : []),
 			...trimBlank(sec.body),
 		].join('\n');
-		const { title, lines } = pickResult(r);
-		const next = renderSection(sec.depth, title, lines).join('\n');
+		const picked = pickResult(r);
+		// akzeptierte Begriffe fett anzeigen (Fettdruck beeinflusst den Inhaltsvergleich nicht)
+		const shown = this.deps.markTerms && r.terms.length > 0 ? applyTerms(picked.lines, r.terms, this.deps.aliases).lines : picked.lines;
+		const next = renderSection(sec.depth, picked.title, shown).join('\n');
 		return { original, next, cmp: compareText(original, next) };
 	}
 
 	private isDeviating(sec: Section, r: SectionResult): boolean {
+		if (this.deps.mode === 'terms') return r.terms.length > 0;
 		return r.status === 'fallback' || r.terms.length > 0 || (!r.useBaseline && this.texts(sec, r).cmp.score < 1);
 	}
 
@@ -125,9 +144,14 @@ export class ReviewModal extends Modal {
 			const r = this.deps.results.get(s.id);
 			return r && this.isDeviating(s, r);
 		}).length;
+		const mode = this.deps.mode;
 		this.summaryEl.setText(
-			`${all.length} Abschnitte · ${count('ok')} vom Modell formatiert · ${count('skipped')} nur strukturiert · ` +
-				`${count('fallback')} Fallback (Originaltext) · ${changed} auffällig · Tag #rewritten wird ergänzt`,
+			mode === 'terms'
+				? `${all.length} Abschnitte · ${changed} mit Begriffsvorschlägen · Der Text wird nicht umformatiert, nur Begriffe werden fett markiert`
+				: mode === 'format'
+					? `${all.length} Abschnitte · rein deterministisch formatiert (ohne KI) · Tag #rewritten wird ergänzt`
+					: `${all.length} Abschnitte · ${count('ok')} vom Modell formatiert · ${count('skipped')} nur strukturiert · ` +
+						`${count('fallback')} Fallback (Originaltext) · ${changed} auffällig · Tag #rewritten wird ergänzt`,
 		);
 		if (this.deps.glossaryPath) {
 			const b = this.deps.build();
@@ -160,7 +184,11 @@ export class ReviewModal extends Modal {
 		const head = card.createDiv({ cls: 'nr-card-head' });
 		head.createSpan({ cls: 'nr-card-title', text: sec.title || 'Einleitung' });
 		const badge = head.createSpan({ cls: 'nr-badge' });
-		if (r.status === 'fallback') {
+		const mode = this.deps.mode;
+		if (mode === 'terms') {
+			if (r.terms.length > 0) badge.addClass('nr-badge-ok');
+			badge.setText(`${r.terms.length} Begriff${r.terms.length === 1 ? '' : 'e'}`);
+		} else if (r.status === 'fallback') {
 			badge.addClass('nr-badge-warn');
 			badge.setText(`⚠ Fallback nach ${r.attempts} Versuchen`);
 		} else if (r.status === 'skipped') {
@@ -171,7 +199,8 @@ export class ReviewModal extends Modal {
 		}
 		const actions = head.createDiv({ cls: 'nr-card-actions' });
 
-		const regen = actions.createEl('button', { text: '↻ Neu generieren' });
+		const regen = actions.createEl('button', { text: mode === 'terms' ? '↻ Begriffe neu vorschlagen' : '↻ Neu generieren' });
+		if (mode === 'format') regen.hide();
 		regen.addEventListener('click', async () => {
 			regen.disabled = true;
 			regen.setText('… läuft');
@@ -184,7 +213,7 @@ export class ReviewModal extends Modal {
 			this.renderCard(card, sec);
 		});
 
-		if (r.status === 'ok') {
+		if (r.status === 'ok' && mode === 'full') {
 			const toggle = actions.createEl('button', { text: r.useBaseline ? 'KI-Version nutzen' : 'Original-Text behalten' });
 			toggle.addEventListener('click', () => {
 				r.useBaseline = !r.useBaseline;
@@ -202,7 +231,7 @@ export class ReviewModal extends Modal {
 		highlight(grid.createEl('pre', { cls: 'nr-pane' }), original, cmp.aTokens, cmp.aMatch, 'nr-del');
 		highlight(grid.createEl('pre', { cls: 'nr-pane' }), next, cmp.bTokens, cmp.bMatch, 'nr-add');
 
-		if (r.status === 'ok' && !r.useBaseline) this.renderHunks(card, sec, r);
+		if (mode === 'full' && r.status === 'ok' && !r.useBaseline) this.renderHunks(card, sec, r);
 		if (r.terms.length > 0) this.renderTerms(card, r);
 	}
 
@@ -253,7 +282,7 @@ export class ReviewModal extends Modal {
 		const box = card.createDiv({ cls: 'nr-terms' });
 		box.createDiv({
 			cls: 'nr-terms-head',
-			text: `Fachbegriffe → fett + Glossar-Link (${r.terms.length}) – Häkchen entfernen oder Definition anpassen`,
+			text: `Fachbegriffe → fett + Glossar-Eintrag (${r.terms.length}) – Häkchen entfernen oder Definition anpassen`,
 		});
 		for (const t of r.terms) {
 			const row = box.createDiv({ cls: 'nr-term' });
@@ -266,14 +295,15 @@ export class ReviewModal extends Modal {
 			row.createSpan({ cls: 'nr-term-name', text: t.term });
 			row.createSpan({ cls: 'nr-badge', text: t.kind === 'def' ? 'Definition' : 'Schlüsselbegriff' });
 			if (t.inGlossary) {
-				row.createSpan({ cls: 'nr-badge', text: 'bereits im Glossar' });
-			} else if (t.definition) {
+				row.createSpan({ cls: 'nr-badge', text: t.hasDefinition ? 'bereits im Glossar' : 'im Glossar, Definition fehlt' });
+			}
+			if (t.definition && !(t.inGlossary && t.hasDefinition)) {
 				const pct = Math.round(t.grounded * 100);
 				row.createSpan({ cls: `nr-badge ${t.grounded < 0.6 ? 'nr-badge-warn' : 'nr-badge-ok'}`, text: `${pct} % im Text belegt` });
 			}
 			const input = row.createEl('input', { type: 'text', cls: 'nr-term-def', placeholder: 'Kurzdefinition (optional)' });
 			input.value = t.definition;
-			input.disabled = t.inGlossary;
+			input.disabled = t.inGlossary && t.hasDefinition;
 			input.addEventListener('input', () => {
 				t.definition = input.value;
 				this.renderSummary();

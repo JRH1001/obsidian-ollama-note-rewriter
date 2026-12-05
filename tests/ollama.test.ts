@@ -87,6 +87,8 @@ describe('Plugin-Bundle', () => {
 		expect(reg).toMatchObject({ ribbon: 1, events: 1, tabs: 1 });
 		expect(reg.commands.map((c) => c.id)).toEqual([
 			'rewrite-active-note',
+			'format-only-no-ai',
+			'terms-only',
 			'rewrite-selected-sections',
 			'rewrite-section-at-cursor',
 			'check-glossary',
