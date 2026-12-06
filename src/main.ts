@@ -1,4 +1,5 @@
 import { MarkdownView, Notice, Plugin, TFile, normalizePath } from 'obsidian';
+import { ActivityCenter, formatDuration } from './activity';
 import { REWRITTEN_TAG, buildOutput, buildTermsOnly } from './assemble';
 import { linkedTermsInText, markedTermsInText, parseGlossary, planGlossary, type GlossaryDef, type GlossaryEntry } from './glossary';
 import { findUnlinked, linkInNote, type GlossaryItem } from './glossaryScan';
@@ -8,10 +9,10 @@ import { rewriteSection, rewriteSections, type RewriteOptions } from './pipeline
 import { DEFAULT_SETTINGS, MAX_CHUNK_CHARS, type RewriterSettings } from './settings';
 import { NoteRewriterSettingTab } from './settingsTab';
 import { CancelledError, type LlmClient, type ParsedNote, type RewriteMode, type Section, type SectionResult } from './types';
+import { ActivityModal } from './ui/ActivityModal';
 import { GlossaryCheckModal, type CheckGroup } from './ui/GlossaryCheckModal';
-import { ProgressModal } from './ui/ProgressModal';
 import { ReviewModal, type BuildResult } from './ui/ReviewModal';
-import { SectionPickerModal } from './ui/SectionPickerModal';
+import { RunOptionsModal } from './ui/RunOptionsModal';
 import { TermPickerModal } from './ui/TermPickerModal';
 
 const COMMAND_NAME = 'Aktive Notiz mit Ollama neu formatieren';
@@ -37,7 +38,11 @@ const NO_LLM: LlmClient = {
 
 export default class NoteRewriterPlugin extends Plugin {
 	prefs!: RewriterSettings;
+	/** Zustand des laufenden/letzten Laufs, unabhängig von jedem Fenster. */
+	readonly activity = new ActivityCenter();
 	private busy = false;
+	private statusEl: HTMLElement | null = null;
+	private activityModal: ActivityModal | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -121,7 +126,69 @@ export default class NoteRewriterPlugin extends Plugin {
 			}),
 		);
 
+		this.addCommand({
+			id: 'open-activity',
+			name: 'Aktivitätszentrum öffnen (Status, Restzeit, Abbrechen)',
+			callback: () => this.openActivity(),
+		});
+		this.addRibbonIcon('activity', 'Note Rewriter: Aktivitätszentrum', () => this.openActivity());
+
+		// Statusleiste (Desktop): zeigt den Lauf an, Klick öffnet das Aktivitätszentrum
+		this.statusEl = this.addStatusBarItem();
+		this.statusEl.addClass('nr-status-item');
+		this.statusEl.addEventListener('click', () => this.openActivity());
+		let lastPhase = this.activity.state.phase;
+		let lastAwaiting = false;
+		this.activity.subscribe(() => {
+			const { phase, awaitingReopen } = this.activity.state;
+			// Dialog braucht Entscheidung → Aktivitätszentrum aus dem Weg räumen; wurde er versehentlich geschlossen → zeigen
+			if (phase === 'waiting' && lastPhase !== 'waiting') this.activityModal?.close();
+			if (awaitingReopen && !lastAwaiting) this.openActivity();
+			lastPhase = phase;
+			lastAwaiting = awaitingReopen;
+			this.updateStatusBar();
+		});
+		this.registerInterval(window.setInterval(() => this.updateStatusBar(), 1000));
+		this.updateStatusBar();
+
 		this.addSettingTab(new NoteRewriterSettingTab(this.app, this));
+	}
+
+	openActivity(): void {
+		if (this.activityModal) return;
+		const modal = new ActivityModal(this.app, this.activity, () => (this.activityModal = null));
+		this.activityModal = modal;
+		modal.open();
+	}
+
+	private updateStatusBar(): void {
+		const el = this.statusEl;
+		if (!el) return;
+		const s = this.activity.state;
+		const eta = this.activity.eta();
+		let text = '';
+		switch (s.phase) {
+			case 'preparing':
+				text = '✨ Vorbereitung …';
+				break;
+			case 'generating':
+				text = `✨ ${s.done}/${s.total}${eta !== null ? ` · ≈${formatDuration(eta)}` : ''}`;
+				break;
+			case 'waiting':
+				text = s.awaitingReopen ? '✨ Fenster wieder öffnen' : '✨ wartet auf dich';
+				break;
+			case 'saving':
+				text = '✨ speichert …';
+				break;
+			default: {
+				// Ergebnis nach dem Lauf kurz anzeigen, dann ausblenden
+				const label = { done: 'fertig', cancelled: 'abgebrochen', error: 'Fehler' }[s.phase as 'done' | 'cancelled' | 'error'];
+				if (label && Date.now() - s.finishedAt < 20000) text = `✨ ${label}`;
+			}
+		}
+		el.setText(text);
+		el.toggle(text !== '');
+		el.setAttr('aria-label', 'Note Rewriter: Aktivitätszentrum öffnen');
 	}
 
 	async loadSettings(): Promise<void> {
@@ -132,10 +199,10 @@ export default class NoteRewriterPlugin extends Plugin {
 		await this.saveData(this.prefs);
 	}
 
-	private options(extra: Partial<RewriteOptions> = {}): RewriteOptions {
+	private options(cfg: RewriterSettings, extra: Partial<RewriteOptions> = {}): RewriteOptions {
 		return {
-			threshold: this.prefs.threshold,
-			maxAttempts: this.prefs.maxAttempts,
+			threshold: cfg.threshold,
+			maxAttempts: cfg.maxAttempts,
 			maxChunkChars: MAX_CHUNK_CHARS,
 			...extra,
 		};
@@ -154,8 +221,8 @@ export default class NoteRewriterPlugin extends Plugin {
 		return { path, name, text, existing: new Set(entries.keys()), withDefinition, entries, aliases };
 	}
 
-	private async loadGlossary(file: TFile, force = false): Promise<GlossaryCtx | null> {
-		if (!force && !this.prefs.glossaryEnabled) return null;
+	private async loadGlossary(file: TFile, cfg: RewriterSettings, force = false): Promise<GlossaryCtx | null> {
+		if (!force && !cfg.glossaryEnabled) return null;
 		const g = await this.readGlossary();
 		return g.path === file.path ? null : g; // die Glossar-Notiz selbst nie mit Begriffen versehen
 	}
@@ -166,23 +233,20 @@ export default class NoteRewriterPlugin extends Plugin {
 	}
 
 	async rewrite(file: TFile, scope: Scope = { kind: 'all' }, initialMode: RewriteMode = 'full'): Promise<void> {
-		if (this.busy) {
-			new Notice('Es läuft bereits eine Neuformatierung.');
+		const activity = this.activity;
+		if (activity.busy || this.busy) {
+			new Notice('Es läuft bereits ein Vorgang – siehe Aktivitätszentrum.');
+			this.openActivity();
 			return;
 		}
-		this.busy = true;
+		activity.begin(file.basename);
 		try {
 			const original = await this.app.vault.read(file);
 			const parsed = parseNote(original);
 			const all = flatten(parsed.root);
 			let sections = all;
-			let mode = initialMode;
-			if (scope.kind === 'pick') {
-				const picked = await new SectionPickerModal(this.app, all, new Set(all.map((s) => s.id)), mode).openAndWait();
-				if (!picked) return;
-				sections = all.filter((s) => picked.ids.has(s.id));
-				mode = picked.mode;
-			} else if (scope.kind === 'cursor') {
+			let info: string | undefined;
+			if (scope.kind === 'cursor') {
 				const at = sectionAtLine(parsed.root, scope.line);
 				if (!at) {
 					new Notice('Der Cursor steht in keinem Abschnitt (z. B. im Kopf oder Schlussblock).');
@@ -190,24 +254,66 @@ export default class NoteRewriterPlugin extends Plugin {
 				}
 				const ids = subtreeIds(at);
 				sections = all.filter((s) => ids.has(s.id));
+				info = `Abschnitt unter dem Cursor: „${at.title || 'Einleitung'}“ (${sections.length} Abschnitt${sections.length === 1 ? '' : 'e'})`;
 			}
 			if (sections.length === 0) {
-				new Notice('Keine Abschnitte zum Formatieren ausgewählt.');
+				new Notice('Die Notiz enthält keinen Inhalt zum Formatieren.');
 				return;
 			}
+
+			// Optionen nur für diesen Lauf (globale Einstellungen bleiben unberührt)
+			let mode = initialMode;
+			const cfg: RewriterSettings = { ...this.prefs };
+			if (scope.kind === 'pick' || this.prefs.askBeforeRun) {
+				const choice = await new RunOptionsModal(this.app, {
+					note: file.basename,
+					mode,
+					prefs: this.prefs,
+					sections: scope.kind === 'pick' ? all : undefined,
+					info,
+					listModels: () => new OllamaClient(this.prefs.ollamaUrl, this.prefs.model).listModels(),
+				}).openAndWait();
+				if (!choice) return;
+				mode = choice.mode;
+				Object.assign(cfg, {
+					model: choice.model,
+					threshold: choice.threshold,
+					maxAttempts: choice.maxAttempts,
+					glossaryEnabled: choice.glossaryEnabled,
+					saveMode: choice.saveMode,
+				});
+				if (choice.ids) sections = all.filter((s) => choice.ids?.has(s.id));
+				if (choice.saveDefaults) {
+					Object.assign(this.prefs, {
+						model: choice.model,
+						threshold: choice.threshold,
+						maxAttempts: choice.maxAttempts,
+						glossaryEnabled: choice.glossaryEnabled,
+						saveMode: choice.saveMode,
+					});
+				}
+				if (choice.skipNextTime) this.prefs.askBeforeRun = false;
+				if (choice.saveDefaults || choice.skipNextTime) await this.saveSettings();
+				if (sections.length === 0) return;
+			}
+
+			const work = (list: Section[]) => list.reduce((n, s) => n + Math.max(1, s.body.join('\n').length), 0);
+			activity.configure({ mode, model: cfg.model, total: sections.length, workTotal: work(sections) });
+			this.openActivity();
+
 			let client: LlmClient = NO_LLM;
 			if (mode !== 'format') {
-				const ollama = new OllamaClient(this.prefs.ollamaUrl, this.prefs.model);
+				activity.setCurrent('Prüfe Ollama-Verbindung und Modell …');
+				const ollama = new OllamaClient(cfg.ollamaUrl, cfg.model);
 				await ollama.ensureModel();
 				client = ollama;
 			}
 			// „Nur formatieren“ nutzt kein Glossar (Vorschläge brauchen die KI); „Nur Fachbegriffe“ läuft auch bei deaktivierter Einstellung
-			const glossary = mode === 'format' ? null : await this.loadGlossary(file, mode === 'terms');
+			const glossary = mode === 'format' ? null : await this.loadGlossary(file, cfg, mode === 'terms');
 			if (mode === 'terms' && !glossary) {
-				new Notice('Die Glossar-Notiz kann nicht gleichzeitig die zu bearbeitende Notiz sein.');
+				activity.fail('Die Glossar-Notiz kann nicht gleichzeitig die zu bearbeitende Notiz sein.');
 				return;
 			}
-			const modeOptions: Partial<RewriteOptions> = { noAi: mode === 'format', termsOnly: mode === 'terms' };
 			const glossaryOpt = glossary
 				? { name: glossary.name, existing: glossary.existing, aliases: glossary.aliases, withDefinition: glossary.withDefinition }
 				: undefined;
@@ -216,17 +322,53 @@ export default class NoteRewriterPlugin extends Plugin {
 				? new Set([...linkedTermsInText(original, glossary.name), ...markedTermsInText(original, glossary.entries)])
 				: new Set<string>();
 
-			let results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore, modeOptions);
+			const runOptions = (extra: Partial<RewriteOptions> = {}): RewriteOptions =>
+				this.options(cfg, {
+					noAi: mode === 'format',
+					termsOnly: mode === 'terms',
+					glossary: glossaryOpt,
+					signal: activity.signal,
+					isCancelled: () => activity.isCancelled(),
+					...extra,
+				});
+
+			const generate = async (): Promise<Map<string, SectionResult> | null> => {
+				activity.startGenerating(sections.length, work(sections));
+				try {
+					return await rewriteSections(
+						sections,
+						client,
+						runOptions({
+							knownTerms: linkedBefore,
+							onAttempt: ({ attempt, max }) => activity.attempt(attempt, max),
+							onStep: (step) => activity.step(step),
+							onStream: (chars) => activity.stream(chars),
+						}),
+						(_i, _total, sec, r) => activity.sectionDone(sec.title || 'Einleitung', r.status, r.terms.length, sec.body.join('\n').length),
+						(i, _total, sec) => activity.sectionStart(i, sec.title || 'Einleitung'),
+					);
+				} catch (e) {
+					if (e instanceof CancelledError) return null;
+					throw e;
+				}
+			};
+
+			let results = await generate();
+			let outcome: { saved: boolean; message: string } | null = null;
 			while (results) {
 				const current = results;
-				// Erst die gefundenen Fachbegriffe zur Auswahl zeigen, dann das Review
+
+				// Erst die gefundenen Fachbegriffe zur Auswahl, dann das Review. Versehentlich geschlossene
+				// Fenster lassen sich im Aktivitätszentrum wieder öffnen.
 				if (mode !== 'format' && [...current.values()].some((r) => r.terms.length > 0)) {
-					const choice = await new TermPickerModal(this.app, sections, current, mode, glossary?.aliases).openAndWait();
-					if (choice === 'cancel') {
-						new Notice('Abgebrochen – nichts wurde verändert.');
-						break;
-					}
+					const choice = await activity.interact('Fachbegriffe auswählen', (register) => {
+						const m = new TermPickerModal(this.app, sections, current, mode, glossary?.aliases);
+						register(() => m.close());
+						return m.openAndWait();
+					});
+					if (choice === 'discard' || choice === 'cancel') break;
 				}
+
 				const build = (): BuildResult => {
 					const out =
 						mode === 'terms' && glossary
@@ -235,42 +377,51 @@ export default class NoteRewriterPlugin extends Plugin {
 					const plan = glossary ? planGlossary(glossary.text, file.basename, out.applied) : null;
 					return { text: out.text, entries: out.applied, added: plan?.added ?? [], updated: plan?.updated ?? [] };
 				};
-				const decision = await new ReviewModal(this.app, {
-					noteName: file.basename,
-					sections,
-					results: current,
-					build,
-					glossaryPath: glossary?.path,
-					mode,
-					markTerms: !!glossary,
-					aliases: glossary?.aliases,
-					regenerateSection: (sec) =>
-						rewriteSection(
-							sec,
-							client,
-							this.options({
-								...modeOptions,
-								glossary: glossaryOpt,
-								knownTerms: new Set([...linkedBefore, ...this.acceptedTerms(current, sec.id)]),
-							}),
-						),
-				}).openAndWait();
+				const decision = await activity.interact('Review', (register) => {
+					const m = new ReviewModal(this.app, {
+						noteName: file.basename,
+						sections,
+						results: current,
+						build,
+						glossaryPath: glossary?.path,
+						mode,
+						markTerms: !!glossary,
+						aliases: glossary?.aliases,
+						regenerateSection: (sec) =>
+							rewriteSection(
+								sec,
+								client,
+								runOptions({ knownTerms: new Set([...linkedBefore, ...this.acceptedTerms(current, sec.id)]) }),
+							),
+					});
+					register(() => m.close());
+					return m.openAndWait();
+				});
 
+				if (decision === 'discard' || decision.action === 'discard') break;
 				if (decision.action === 'regenerate') {
-					results = await this.generateAll(file, sections, client, glossaryOpt, linkedBefore, modeOptions);
+					results = await generate();
 					continue;
 				}
-				if (decision.action === 'accept') await this.save(file, original, parsed, decision.result, glossary, mode);
-				else new Notice('Verworfen – nichts wurde verändert.');
+				activity.setSaving();
+				outcome = await this.save(file, original, parsed, decision.result, glossary, mode, cfg);
 				break;
 			}
+
+			if (outcome?.saved) activity.finish(outcome.message);
+			else if (outcome) activity.fail(outcome.message);
+			else activity.markCancelled(activity.isCancelled() ? undefined : 'Verworfen – die Notiz wurde nicht verändert.');
 		} catch (e) {
-			if (!(e instanceof CancelledError)) {
+			if (e instanceof CancelledError) {
+				activity.markCancelled();
+			} else {
 				console.error('[Note Rewriter]', e);
-				new Notice(e instanceof Error ? e.message : String(e), 10000);
+				const msg = e instanceof Error ? e.message : String(e);
+				activity.fail(msg);
+				new Notice(msg, 10000);
 			}
 		} finally {
-			this.busy = false;
+			if (activity.busy) activity.reset(); // Sicherheitsnetz: nie „hängend“ zurücklassen
 		}
 	}
 
@@ -282,51 +433,6 @@ export default class NoteRewriterPlugin extends Plugin {
 		return out;
 	}
 
-	/** Gibt `null` zurück, wenn abgebrochen wurde. */
-	private async generateAll(
-		file: TFile,
-		sections: Section[],
-		client: LlmClient,
-		glossary: RewriteOptions['glossary'],
-		knownTerms: Set<string>,
-		modeOptions: Partial<RewriteOptions>,
-	): Promise<Map<string, SectionResult> | null> {
-		let cancelled = false;
-		const modal = new ProgressModal(this.app, file.basename, () => (cancelled = true));
-		modal.open();
-		try {
-			const results = await rewriteSections(
-				sections,
-				client,
-				this.options({
-					...modeOptions,
-					glossary,
-					knownTerms,
-					isCancelled: () => cancelled,
-					onAttempt: ({ attempt, max }) => {
-						if (attempt > 1) modal.log(`  Versuch ${attempt}/${max} …`, true);
-					},
-				}),
-				(i, total, sec, r) => {
-					const mark = r.status === 'fallback' ? '⚠' : r.status === 'skipped' ? '–' : '✓';
-					const terms = r.terms.length > 0 ? ` · ${r.terms.length} Begriff(e)` : '';
-					modal.log(`${mark} ${sec.title || 'Einleitung'}${terms}`, r.status === 'fallback');
-					modal.setProgress(i + 1, total, `${i + 1} / ${total} Abschnitte`);
-				},
-				(i, total, sec) => modal.setProgress(i, total, `${i + 1} / ${total}: ${sec.title || 'Einleitung'}`),
-			);
-			modal.finish();
-			return results;
-		} catch (e) {
-			modal.finish();
-			if (e instanceof CancelledError) {
-				new Notice('Abgebrochen – die Notiz wurde nicht verändert.');
-				return null;
-			}
-			throw e;
-		}
-	}
-
 	private async save(
 		file: TFile,
 		original: string,
@@ -334,10 +440,11 @@ export default class NoteRewriterPlugin extends Plugin {
 		result: BuildResult,
 		glossary: GlossaryCtx | null,
 		mode: RewriteMode,
-	): Promise<void> {
+		cfg: RewriterSettings,
+	): Promise<{ saved: boolean; message: string }> {
 		let target = file;
 
-		if (this.prefs.saveMode === 'new') {
+		if (cfg.saveMode === 'new') {
 			const dir = file.parent?.path ?? '';
 			let path = normalizePath(`${dir}/${file.basename} (rewritten).md`);
 			for (let n = 2; this.app.vault.getAbstractFileByPath(path); n++) {
@@ -354,8 +461,9 @@ export default class NoteRewriterPlugin extends Plugin {
 				return result.text;
 			});
 			if (conflict) {
-				new Notice('Die Notiz wurde während der Generierung geändert. Es wurde nichts gespeichert – bitte erneut starten.', 10000);
-				return;
+				const message = 'Die Notiz wurde während der Generierung geändert. Es wurde nichts gespeichert – bitte erneut starten.';
+				new Notice(message, 10000);
+				return { saved: false, message };
 			}
 		}
 
@@ -378,8 +486,10 @@ export default class NoteRewriterPlugin extends Plugin {
 			await this.writeGlossary(glossary.path, target.basename, result.entries);
 			glossaryMsg = ` · Glossar: +${result.added.length} neu, ${result.updated.length} ergänzt`;
 		}
-		new Notice(`Gespeichert: ${target.basename}${mode === 'terms' ? '' : ` (#${REWRITTEN_TAG})`}${glossaryMsg}`);
+		const message = `Gespeichert: ${target.basename}${mode === 'terms' ? '' : ` (#${REWRITTEN_TAG})`}${glossaryMsg}`;
+		new Notice(message);
 		if (target !== file) await this.app.workspace.getLeaf(false).openFile(target);
+		return { saved: true, message };
 	}
 
 	private async writeGlossary(path: string, source: string, entries: GlossaryEntry[]): Promise<void> {
@@ -396,7 +506,7 @@ export default class NoteRewriterPlugin extends Plugin {
 
 	/** Findet unverlinkte Glossar-Begriffe in allen Notizen und setzt nach Freigabe Links. */
 	async checkGlossary(): Promise<void> {
-		if (this.busy) {
+		if (this.busy || this.activity.busy) {
 			new Notice('Es läuft bereits ein Vorgang.');
 			return;
 		}

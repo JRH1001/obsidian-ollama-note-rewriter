@@ -8,7 +8,7 @@ import type { RewriteMode, Section, SectionResult, TermSuggestion } from '../typ
  */
 export class TermPickerModal extends Modal {
 	private settled = false;
-	private resolver!: (r: 'continue' | 'cancel') => void;
+	private resolver!: (r: 'continue' | 'cancel' | 'dismissed') => void;
 	private rows: { t: TermSuggestion; cb: HTMLInputElement }[] = [];
 	private countEl!: HTMLElement;
 	private nextBtn!: HTMLButtonElement;
@@ -23,7 +23,8 @@ export class TermPickerModal extends Modal {
 		super(app);
 	}
 
-	openAndWait(): Promise<'continue' | 'cancel'> {
+	/** 'dismissed' = Fenster ohne Entscheidung geschlossen – Auswahl bleibt erhalten. */
+	openAndWait(): Promise<'continue' | 'cancel' | 'dismissed'> {
 		return new Promise((resolve) => {
 			this.resolver = resolve;
 			this.open();
@@ -62,13 +63,13 @@ export class TermPickerModal extends Modal {
 		}
 
 		const footer = contentEl.createDiv({ cls: 'nr-buttons' });
-		footer.createEl('button', { text: 'Abbrechen' }).addEventListener('click', () => this.close());
+		footer.createEl('button', { text: 'Abbrechen' }).addEventListener('click', () => this.finish('cancel'));
 		footer.createEl('button', { text: 'Keine markieren' }).addEventListener('click', () => {
 			this.setAll(() => false);
-			this.finish();
+			this.finish('continue');
 		});
 		this.nextBtn = footer.createEl('button', { cls: 'mod-cta' });
-		this.nextBtn.addEventListener('click', () => this.finish());
+		this.nextBtn.addEventListener('click', () => this.finish('continue'));
 		this.update();
 	}
 
@@ -123,14 +124,14 @@ export class TermPickerModal extends Modal {
 		this.nextBtn.setText(`Weiter zum Review (${n})`);
 	}
 
-	private finish(): void {
+	private finish(choice: 'continue' | 'cancel'): void {
 		this.settled = true;
-		this.resolver('continue');
+		this.resolver(choice);
 		this.close();
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
-		if (!this.settled) this.resolver('cancel');
+		if (!this.settled) this.resolver('dismissed');
 	}
 }

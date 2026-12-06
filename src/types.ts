@@ -72,6 +72,10 @@ export interface ChatMessage {
 export interface ChatOptions {
 	temperature: number;
 	numCtx: number;
+	/** Bricht die laufende Anfrage sofort ab (→ CancelledError). */
+	signal?: AbortSignal;
+	/** Fortschritt beim Streamen: bisher erzeugte Zeichen. */
+	onProgress?: (chars: number) => void;
 }
 
 export interface LlmClient {

@@ -24,6 +24,12 @@ export interface RewriteOptions {
 	/** Kleingeschriebene Begriffe, die in der Notiz schon vergeben sind. */
 	knownTerms?: Set<string>;
 	/** Nur deterministisch formatieren: kein Modellaufruf. */
+	/** Bricht Modellanfragen sofort ab. */
+	signal?: AbortSignal;
+	/** Bisher erzeugte Zeichen der laufenden Modellantwort. */
+	onStream?: (chars: number) => void;
+	/** Welcher Schritt läuft gerade (Formatierung bzw. Begriffsvorschläge). */
+	onStep?: (step: 'format' | 'terms') => void;
 	noAi?: boolean;
 	/** Nur Begriffe vorschlagen: Text nicht umformatieren. */
 	termsOnly?: boolean;
@@ -36,6 +42,8 @@ type SectionLike = Pick<Section, 'id' | 'depth' | 'title' | 'body'>;
 const formatOutline = (text: string, map: PlaceholderMap) => hoistUnderEmbeds(normalizeOutline(text), map);
 
 const hasProse = (lines: string[]) => lines.some((l) => /\p{L}/u.test(l.replace(PH_RE, '')));
+
+const isCancelled = (opts: RewriteOptions) => !!opts.isCancelled?.() || !!opts.signal?.aborted;
 
 export function chunkLines(lines: string[], maxChars: number): string[][] {
 	const chunks: string[][] = [];
@@ -90,7 +98,8 @@ async function generateChunk(
 	let bestProblems: string[] = [];
 
 	for (let attempt = 1; attempt <= opts.maxAttempts; attempt++) {
-		if (opts.isCancelled?.()) throw new CancelledError();
+		if (isCancelled(opts)) throw new CancelledError();
+		opts.onStep?.('format');
 		opts.onAttempt?.({ attempt, max: opts.maxAttempts, chunk, chunks });
 
 		let raw: string;
@@ -98,6 +107,8 @@ async function generateChunk(
 			raw = await llm.chat(buildMessages(title, input, feedback), {
 				temperature: attempt === 1 ? 0 : Math.min(0.15 * attempt, 0.5),
 				numCtx: estimateCtx(input.length),
+				signal: opts.signal,
+				onProgress: opts.onStream,
 			});
 		} catch (e) {
 			if (!(e instanceof EmptyResponseError)) throw e;
@@ -134,11 +145,12 @@ async function suggestTerms(
 ): Promise<TermSuggestion[]> {
 	const g = opts.glossary;
 	if (!g) return [];
-	if (opts.isCancelled?.()) throw new CancelledError();
+	if (isCancelled(opts)) throw new CancelledError();
+	opts.onStep?.('terms');
 	const text = protect(lines).lines.join('\n');
 	let raw: string;
 	try {
-		raw = await llm.chat(buildTermMessages(title, text), { temperature: 0, numCtx: estimateCtx(text.length) });
+		raw = await llm.chat(buildTermMessages(title, text), { temperature: 0, numCtx: estimateCtx(text.length), signal: opts.signal, onProgress: opts.onStream });
 	} catch (e) {
 		if (e instanceof EmptyResponseError) return [];
 		throw e;
@@ -244,7 +256,7 @@ export async function rewriteSections(
 	const results = new Map<string, SectionResult>();
 	const known = new Set(opts.knownTerms ?? []);
 	for (let i = 0; i < sections.length; i++) {
-		if (opts.isCancelled?.()) throw new CancelledError();
+		if (isCancelled(opts)) throw new CancelledError();
 		onStart?.(i, sections.length, sections[i]);
 		const r = await rewriteSection(sections[i], llm, { ...opts, knownTerms: known });
 		r.terms.filter((t) => t.accepted).forEach((t) => known.add(t.term.toLowerCase()));

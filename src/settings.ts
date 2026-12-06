@@ -8,6 +8,8 @@ export interface RewriterSettings {
 	/** Fachbegriffe vorschlagen (Fettdruck + Glossar-Link). */
 	glossaryEnabled: boolean;
 	glossaryPath: string;
+	/** Vor jedem Lauf das Optionsfenster zeigen. */
+	askBeforeRun: boolean;
 }
 
 export const DEFAULT_SETTINGS: RewriterSettings = {
@@ -18,6 +20,7 @@ export const DEFAULT_SETTINGS: RewriterSettings = {
 	saveMode: 'replace',
 	glossaryEnabled: true,
 	glossaryPath: 'Glossar.md',
+	askBeforeRun: true,
 };
 
 export const MODEL_PRESETS = [

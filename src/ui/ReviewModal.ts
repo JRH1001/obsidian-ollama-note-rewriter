@@ -44,7 +44,7 @@ function highlight(el: HTMLElement, text: string, toks: Tok[], matched: boolean[
 
 export class ReviewModal extends Modal {
 	private decision: ReviewDecision | null = null;
-	private resolver!: (d: ReviewDecision) => void;
+	private resolver!: (d: ReviewDecision | 'dismissed') => void;
 	private onlyDeviations = false;
 	private listEl!: HTMLElement;
 	private summaryEl!: HTMLElement;
@@ -57,7 +57,8 @@ export class ReviewModal extends Modal {
 		super(app);
 	}
 
-	openAndWait(): Promise<ReviewDecision> {
+	/** 'dismissed' = Fenster ohne Entscheidung geschlossen (z. B. versehentlich) – Stand bleibt erhalten. */
+	openAndWait(): Promise<ReviewDecision | 'dismissed'> {
 		return new Promise((resolve) => {
 			this.resolver = resolve;
 			this.open();
@@ -102,7 +103,7 @@ export class ReviewModal extends Modal {
 
 	onClose(): void {
 		this.contentEl.empty();
-		if (!this.decision) this.resolver({ action: 'discard' });
+		if (!this.decision) this.resolver('dismissed');
 	}
 
 	private finish(d: ReviewDecision): void {

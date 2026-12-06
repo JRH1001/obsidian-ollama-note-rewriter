@@ -131,5 +131,15 @@ export class NoteRewriterSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}),
 			);
+
+		new Setting(containerEl)
+			.setName('Vor jedem Lauf Optionen anzeigen')
+			.setDesc('Zeigt vor dem Start ein Fenster mit Modus, Modell, Inhaltstreue, Versuchen, Glossar und Speichern – nur für diesen Lauf.')
+			.addToggle((t) =>
+				t.setValue(s.askBeforeRun).onChange(async (v) => {
+					s.askBeforeRun = v;
+					await this.plugin.saveSettings();
+				}),
+			);
 	}
 }

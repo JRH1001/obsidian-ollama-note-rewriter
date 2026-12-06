@@ -102,3 +102,20 @@ describe('estimateCtx', () => {
 		expect(estimateCtx(40000)).toBeGreaterThan(BASE_CTX);
 	});
 });
+
+describe('Abbruch und Fortschritt werden an das Modell durchgereicht', () => {
+	it('signal/onProgress erreichen den Client; abgebrochenes Signal stoppt vor dem Aufruf', async () => {
+		const seen: { signal?: AbortSignal; onProgress?: (n: number) => void }[] = [];
+		const llm: LlmClient = {
+			chat: async (_m, o) => (seen.push(o), 'TITEL: T\n- Text'),
+		};
+		const ac = new AbortController();
+		const progress = (_: number) => undefined;
+		await rewriteSection(sec(['Text'], 'T'), llm, { ...OPTS, signal: ac.signal, onStream: progress });
+		expect(seen[0].signal).toBe(ac.signal);
+		expect(seen[0].onProgress).toBe(progress);
+		ac.abort();
+		await expect(rewriteSection(sec(['Text'], 'T'), llm, { ...OPTS, signal: ac.signal })).rejects.toBeInstanceOf(CancelledError);
+		expect(seen).toHaveLength(1);
+	});
+});

@@ -65,7 +65,7 @@ Die Action `Release` testet, baut und hängt `main.js`, `manifest.json`, `styles
 ollama pull gemma4:26b          # Gemma 4 26B-A4B
 ollama pull qwen3.5:35b-a3b     # Qwen3.5 35B-A3B
 ```
-Ollama läuft standardmäßig unter `http://localhost:11434`. Das Plugin nutzt Obsidians `requestUrl`, daher ist **keine** CORS-Konfiguration (`OLLAMA_ORIGINS`) nötig. Unter *Einstellungen → Note Rewriter* wählst du Modell (Presets für beide Modelle) und kannst die Verbindung testen.
+Ollama läuft standardmäßig unter `http://localhost:11434`. Das Plugin streamt die Antworten per `fetch` (sofort abbrechbar, mit Live-Fortschritt). Lässt der Server das nicht zu (z. B. CORS, Mobilgeräte), wechselt es automatisch auf Obsidians `requestUrl`: das funktioniert ohne `OLLAMA_ORIGINS`, ist aber erst nach dem laufenden Abschnitt abbrechbar. Unter *Einstellungen → Note Rewriter* wählst du Modell (Presets für beide Modelle) und kannst die Verbindung testen.
 
 ## Benutzung
 
@@ -82,13 +82,25 @@ Notiz öffnen → Befehlspalette:
 
 Nicht gewählte Abschnitte werden nicht verändert (nicht einmal die Einrückung); `#rewritten` wird trotzdem gesetzt.
 
-1. Fortschrittsfenster (Abbrechen jederzeit; greift nach dem laufenden Abschnitt)
+1. **Optionsfenster** (vor jedem Lauf, abschaltbar): Modus, Modell (mit Vorschlägen aus Ollama), Inhaltstreue, Versuche, Fachbegriffe, Speichern. Gilt nur für diesen Lauf; „Als Standard speichern“ übernimmt die Werte, „Fenster künftig überspringen“ blendet es aus (wieder einschaltbar in den Einstellungen). Bei „Ausgewählte Abschnitte …“ enthält es zusätzlich die Abschnitts-Auswahl.
+1. **Aktivitätszentrum** (öffnet sich automatisch, siehe unten): Fortschritt, Restzeit, Log, Abbrechen
 2. Review-Fenster: pro Abschnitt Original links, Ergebnis rechts
    - Rot/durchgestrichen = im Original, aber nicht im Ergebnis · Grün = neu im Ergebnis. Reine Formatänderungen sind absichtlich nicht markiert.
    - **Inhaltliche Änderungen** je Abschnitt als einzelne Zeilen-Paare (Original ↔ neu): Häkchen entfernen = dort gilt der Originalwortlaut, die Formatierung bleibt einheitlich. Reine Format-Änderungen (Aufteilen, Einrücken) sind nicht einzeln wählbar, dafür gibt es „Original-Text behalten“ pro Abschnitt.
    - **↻ Neu generieren** pro Abschnitt, **Original-Text behalten** pro Abschnitt
    - Filter „Nur Abschnitte mit inhaltlichen Abweichungen / Fallback“
 3. **Übernehmen** speichert, **Verwerfen** ändert nichts, **Alles neu generieren** startet neu.
+
+## Aktivitätszentrum: Status, Restzeit, Abbrechen
+
+Ein Lauf lebt unabhängig von jedem Fenster. Du kannst ihn jederzeit ansehen und steuern:
+
+- **Statusleiste** (Desktop): `✨ 3/12 · ≈2 min 10 s`, bei Bedarf `✨ wartet auf dich`. Klick öffnet das Zentrum. Alternativ: Befehl **„Aktivitätszentrum öffnen“** oder das Ribbon-Icon 📈.
+- **Inhalt:** aktueller Abschnitt, Schritt (Formatierung / Fachbegriffe), Versuch x/y, Laufzeit, **Restzeit** (nach Textmenge hochgerechnet, sobald der erste Abschnitt fertig ist), erzeugte Zeichen live, Log mit Wiederholungen und Fallbacks.
+- **Abbrechen** (zweistufig gegen Fehlklicks) stoppt die laufende Modellanfrage **sofort**; die Notiz bleibt unverändert.
+- **Schließen des Zentrums bricht nichts ab** – auch nicht versehentliches Wegklicken.
+- **Versehentlich geschlossene Entscheidungs-Fenster** (Fachbegriff-Auswahl, Review) gehen nicht verloren: Das Zentrum öffnet sich dann von selbst, und „… wieder öffnen“ bringt dasselbe Fenster mit allen bisherigen Häkchen zurück. „Verwerfen“ beendet den Lauf bewusst.
+- Es läuft immer nur ein Vorgang; ein zweiter Start verweist auf das Zentrum.
 
 ## Modi im Überblick
 
@@ -151,6 +163,7 @@ Lange Abschnitte (> ca. 6000 Zeichen) werden an Top-Level-Stichpunkten in Teile 
 | Inhaltstreue (Mindest-Ähnlichkeit) | 97 % |
 | Max. Versuche pro Abschnitt | 3 |
 | Speichern | Originalnotiz ersetzen (Alternative: neue Notiz „… (rewritten)“) |
+| Vor jedem Lauf Optionen anzeigen | an |
 
 ## Hinweise & Grenzen
 
@@ -158,7 +171,7 @@ Lange Abschnitte (> ca. 6000 Zeichen) werden an Top-Level-Stichpunkten in Teile 
 - Callouts, Zitate und Tabellen bleiben unverändert und werden als eigener Stichpunkt eingebettet.
 - Bei „Originalnotiz ersetzen“ hilft Obsidians Kernplugin **Dateiwiederherstellung** als zusätzliches Sicherheitsnetz.
 - Der Vergleich ist wortbasiert: Er erkennt Weglassen, Hinzufügen, Umstellen und geänderte Zahlen/Symbole, aber keine rein semantischen Umformulierungen mit gleichen Wörtern.
-- Die Abschnitte laufen nacheinander; Dauer hängt von Hardware und Notizlänge ab.
+- Die Abschnitte laufen nacheinander; Dauer hängt von Hardware und Notizlänge ab. Die Restzeit im Aktivitätszentrum ist eine Schätzung nach Textmenge und wird mit jedem fertigen Abschnitt genauer; Abschnitte mit Wiederholungen dauern länger als der Schnitt.
 - `num_ctx` ist bewusst konstant (16k), weil Ollama das Modell sonst bei jeder Änderung neu lädt.
 
 ## Entwicklung
